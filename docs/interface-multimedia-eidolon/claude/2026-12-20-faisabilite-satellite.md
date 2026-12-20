@@ -53,6 +53,10 @@ Conventions : **F** = fait sourcé, **H** = hypothèse, **R** = recommandation.
 - le retour arrière consiste à reflasher la recovery d'origine ;
 - notre rootfs tient en RAM (cible ≤ 64 Mio compressé, très en dessous de 1 Go).
 
+**Décision toytoy (20/12/2026, échange avec Claude)** : stratégie retenue pour les essais — recovery seule d'abord ; *une fois la version validée*, écriture à la place de `LNX`. Le flash reste soumis à son autorisation au moment de l'opération.
+
+**Points à préparer pour la bascule vers `LNX` (R)** : (a) sauvegarder le `LNX` d'origine avec empreinte avant écriture ; (b) Android ne démarrera plus par défaut — option : placer le noyau Android d'origine dans `SOS` pour le garder accessible par la combinaison recovery (à tester) ; (c) un stockage persistant (configuration, journaux, identité de l'appareil) exigera une partition de données, donc une décision explicite sur `UDA` (effacement des données Android) ; (d) même règle `nodiscard`.
+
 Condition : la taille de `SOS` doit accueillir noyau + initramfs (à lire dans la PIT). Si elle est trop petite, on passe en phase 2 (rootfs sur partition dédiée) seulement après sauvegarde vérifiée. **Test falsifiable** : `heimdall print-pit` (lecture seule) donne la taille de `SOS` ; un noyau minimal + initramfs ≤ cette taille démarre et affiche une mire.
 
 ### 1.4 Diagnostics lecture seule à faire sur la tablette (avant achat ou à réception)
@@ -196,7 +200,7 @@ Commande : `experiments/claude-satellite/isa-check/run.sh` (Ubuntu 24.04, gcc 13
 1. GT-P7510 : capacité (16/32/64 Go), Android 4.0.4 d'origine ou ROM modifiée, root disponible ? Le chargeur Samsung d'origine est-il fourni ?
 2. Annonce « 7o 8 Go » : quelle résolution, et quel modèle exact au dos (A70S / 70 IT / 70b) ?
 3. L'accès au shell Android (adb) est-il possible sur chaque appareil, pour les diagnostics lecture seule ?
-4. Acceptes-tu, pour la P7510, la stratégie « recovery seule » comme premier essai, *après* validation explicite au moment du flash ?
+4. ~~Stratégie « recovery seule » pour la P7510~~ → **acceptée par toytoy le 20/12/2026** (puis `LNX` une fois validé ; voir §1.3).
 
 ## 7. Sources consultées (20/12/2026)
 
