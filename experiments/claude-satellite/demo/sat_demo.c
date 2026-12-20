@@ -166,12 +166,17 @@ int main(int argc, char **argv) {
                 if (sat_input_feed(&in, raw[i].type, raw[i].code, raw[i].value, now, &ev[n])) n++;
             now += 20;
         } else {
+            /* gestes déjà en file : ne pas attendre le noyau (timeout 0) */
             struct pollfd p = { evfd, POLLIN, 0 };
-            int pr = poll(&p, 1, 100);
+            int pr = poll(&p, 1, sat_input_pending(&in) ? 0 : 100);
             now = mono_ms();
             if (pr < 0 && errno != EINTR) break;
+            if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {   /* périphérique perdu */
+                SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
+                fprintf(stderr, "tactile perdu (poll 0x%x)\n", (unsigned)p.revents); break;
+            }
             n = 0;
-            if (pr > 0) {
+            if ((pr > 0 && (p.revents & POLLIN)) || sat_input_pending(&in)) {
                 n = sat_evdev_read(evfd, &in, now, ev, 16);
                 if (n < 0) {   /* périphérique perdu : CANCEL, puis arrêt propre */
                     SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);

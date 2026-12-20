@@ -96,9 +96,17 @@ static void test_resync_and_open(void) {
     CHECK(sat_input_resync(&in, 0, 6, &o) == 1 && o.type == SAT_EV_UP && !in.blocked, "noyau : aucun contact → UP « tous levés »");
     sat_input_init(&in, &c); sat_input_open_state(&in, 1); ngot = 0;
     Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 9}, {EV_ABS, ABS_MT_POSITION_X, 10}, {EV_ABS, ABS_MT_POSITION_Y, 10}, {S},
-               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S}, {EV_ABS, ABS_MT_TRACKING_ID, 10}, {S} };
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
-    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN, "ouverture doigt posé : ignoré jusqu'au relâchement, puis appui frais (positions conservées)");
+    CHECK(ngot == 0 && in.blocked && in.want_resync, "ouverture doigt posé : ignoré ; relâchement = relecture noyau demandée");
+    CHECK(sat_input_resync(&in, 0, 7, &o) == 0 && !in.blocked, "noyau : 0 contact → débloqué sans UP (moteur au repos)");
+    Ev e2[] = { {EV_ABS, ABS_MT_TRACKING_ID, 10}, {S} };
+    run(&in, e2, 2);
+    CHECK(ngot == 0, "après relecture, contact sans position connue : pas de DOWN sur coordonnées périmées");
+    sat_input_set_slot0_pos(&in, 2048, 2048);
+    Ev e3[] = { {S} };
+    run(&in, e3, 1);
+    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN && got[0].x == 400, "positions relues dans le noyau : appui frais");
 }
 static void test_partial_coords(void) {
     SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
@@ -106,6 +114,48 @@ static void test_partial_coords(void) {
                {EV_ABS, ABS_MT_POSITION_Y, 100}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
     CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN && got[0].y == 12, "coordonnée partielle : pas de DOWN avant X et Y");
+}
+static void test_gpt_slot1_first(void) {   /* cas GPT n°1 (revue de f776e36) */
+    SatInput in; SatCalib c = {0, 799, 0, 479, 0, 0, 0, 800, 480, 0, 0}; sat_input_init(&in, &c); ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, 10}, {EV_ABS, ABS_MT_POSITION_X, 400},
+               {EV_ABS, ABS_MT_POSITION_Y, 328}, {EV_KEY, BTN_TOUCH, 1}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {EV_KEY, BTN_TOUCH, 0}, {S},
+               {EV_ABS, ABS_MT_SLOT, 1}, {EV_ABS, ABS_MT_TRACKING_ID, 11}, {EV_ABS, ABS_MT_POSITION_X, 10},
+               {EV_ABS, ABS_MT_POSITION_Y, 10}, {EV_KEY, BTN_TOUCH, 1}, {S},           /* premier contact en slot 1 */
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {EV_KEY, BTN_TOUCH, 0}, {S},
+               {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, 12}, {EV_ABS, ABS_MT_POSITION_X, 100},
+               {EV_ABS, ABS_MT_POSITION_Y, 100}, {EV_KEY, BTN_TOUCH, 1}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_UP && got[2].type == SAT_EV_DOWN &&
+          got[2].x == 100 && got[2].y == 100,
+          "MT B : contact hors slot 0 au repos = aucun DOWN (ni anciennes coordonnées), puis appui slot 0 normal");
+}
+static void test_gpt_partial_kernel_state(void) {   /* cas GPT n°2 */
+    SatInput in; SatCalib c = {0, 799, 0, 479, 0, 0, 0, 800, 480, 0, 0}; SatEvent o; sat_input_init(&in, &c); ngot = 0;
+    Ev d[] = { {EV_SYN, SYN_DROPPED, 0}, {S} }; run(&in, d, 2);
+    CHECK(ngot == 1 && got[0].type == SAT_EV_CANCEL, "perte : CANCEL");
+    CHECK(sat_input_resync(&in, 2, 1, &o) == 0 && in.blocked && in.kernel_proof, "noyau : 2 doigts posés → bloqué, preuve noyau exigée");
+    ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
+    run(&in, e, 3);
+    CHECK(ngot == 0 && in.blocked && in.want_resync, "levée du seul slot 0 : pas d'UP, nouvelle relecture demandée");
+    CHECK(sat_input_resync(&in, 1, 2, &o) == 0 && in.blocked, "relecture : 1 doigt encore posé → reste bloqué");
+    Ev f[] = { {EV_ABS, ABS_MT_TRACKING_ID, 13}, {EV_ABS, ABS_MT_POSITION_X, 400}, {EV_ABS, ABS_MT_POSITION_Y, 328}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
+    run(&in, f, (int)(sizeof f / sizeof f[0]));
+    CHECK(ngot == 0, "nouveau contact slot 0 pendant que le slot 1 est posé : aucun DOWN");
+    CHECK(sat_input_resync(&in, 0, 3, &o) == 1 && o.type == SAT_EV_UP && !in.blocked, "relecture : 0 contact → UP « tous levés »");
+    ngot = 0;
+    Ev g[] = { {EV_ABS, ABS_MT_TRACKING_ID, 14}, {EV_ABS, ABS_MT_POSITION_X, 50}, {EV_ABS, ABS_MT_POSITION_Y, 60}, {S} };
+    run(&in, g, 4);
+    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN && got[0].x == 50 && got[0].y == 60, "puis appui frais accepté");
+}
+static void test_slot_overflow(void) {
+    SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_SLOT, 40}, {EV_ABS, ABS_MT_TRACKING_ID, 5}, {S},
+               {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, 6}, {EV_ABS, ABS_MT_POSITION_X, 1}, {EV_ABS, ABS_MT_POSITION_Y, 1}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 0 && in.blocked, "contact dans un slot non suivi (≥ 31) : aucun appui, blocage");
 }
 static void test_single_touch_resistive(void) {
     SatInput in; SatCalib c = calib(); c.pressure_min = 50; sat_input_init(&in, &c); ngot = 0;
@@ -163,6 +213,12 @@ static void test_evdev_pipe(void) {
     SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); SatEvent out[8];
     int n1 = sat_evdev_read(p[0], &in, 0, out, 1);
     int n2 = sat_evdev_read(p[0], &in, 0, out + 1, 1);
+    int pend = 0;
+    { SatInput t; sat_input_init(&t, &c); int pp[2]; CHECK(pipe(pp) == 0, "pipe 2");
+      CHECK(write(pp[1], ev, sizeof ev) == (ssize_t)sizeof ev, "écriture pipe 2"); close(pp[1]);
+      SatEvent one; CHECK(sat_evdev_read(pp[0], &t, 0, &one, 1) == 1, "lecture 1");
+      pend = sat_input_pending(&t); close(pp[0]); }
+    CHECK(pend == 1, "file : un geste en attente signalé par sat_input_pending (à vider sans attendre poll)");
     int n = (n1 == 1 && n2 == 1) ? 2 : -1;
     CHECK(sizeof(struct input_event) == (sizeof(long) == 8 ? 24 : 16), "taille struct input_event attendue");
     CHECK(n == 2 && out[0].type == SAT_EV_DOWN && out[0].x == 799 && out[0].y == 479 && out[1].type == SAT_EV_UP,
@@ -239,7 +295,7 @@ static void test_fb_clip_and_invalid(void) {
 }
 
 int main(void) {
-    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_dropped_idle(); test_resync_and_open(); test_partial_coords(); test_single_touch_resistive();
+    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_dropped_idle(); test_resync_and_open(); test_partial_coords(); test_gpt_slot1_first(); test_gpt_partial_kernel_state(); test_slot_overflow(); test_single_touch_resistive();
     test_mt_a(); test_calibration(); test_reset(); test_evdev_pipe();
     test_fb_565_fast(); test_fb_8888(); test_fb_rotation(); test_fb_clip_and_invalid();
     printf("RÉSUMÉ hal : %d vérifications, %d échec(s)\n", total, fails);

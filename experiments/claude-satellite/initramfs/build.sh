@@ -1,0 +1,39 @@
+#!/bin/sh
+# Construit l'initramfs de la première image RAM pour un profil — Claude, 20/12/2026.
+# Usage : build.sh PROFIL SYSROOTS UI_DIR OUTDIR     (PROFIL = armv7-d16 | armv5te)
+# Étapes : sat-init, sat-probe, sat-demo (musl statique) → isa_gate → cpio.gz
+# déterministe → inventaire R10 → deux constructions identiques → essai --dry-run
+# de sat-init sous QEMU sur l'arborescence extraite. AUCUN noyau ici : la taille
+# finale de l'image (noyau + DTB + initramfs) se vérifie avec
+# ../bootimg/bootimg_fit.py fit --image, une fois noyau et PIT connus.
+set -eu
+[ $# -eq 4 ] || { echo "usage: $0 armv7-d16|armv5te SYSROOTS UI_DIR OUTDIR" >&2; exit 2; }
+P=$1; S=$2; UI=$3; OUT=$4; HERE=$(cd "$(dirname "$0")" && pwd); X="$HERE/.."
+case $P in armv7-d16) T=arm-linux-gnueabihf; PROF=tegra2; CPU="cortex-a9,vfp-d32=off,neon=off";;
+           armv5te)   T=arm-linux-gnueabi;   PROF=armv5te; CPU="arm926,vfp=off";;
+           *) echo "profil inconnu" >&2; exit 2;; esac
+mkdir -p "$OUT"; U="$OUT/uapi-$P"; rm -rf "$U"; mkdir -p "$U"
+for d in linux asm asm-generic sound drm; do cp -r "/usr/$T/include/$d" "$U/"; done
+CC="$S/$P/bin/musl-cc"; CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffunction-sections -fdata-sections -Wl,--gc-sections"
+$CC $CF -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/sat-init-$P"
+$CC $CF -Wno-unused-parameter "$X/probe/sat-probe.c" -o "$OUT/sat-probe-$P"
+$CC $CF -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo-$P"
+GATE="python3 $X/neon-gate/isa_gate.py --profile $PROF"
+if [ $P = armv5te ]; then
+  H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
+  GATE="$GATE --musl-rt-libc $S/armv5te/lib/libc.a --musl-rt-sha256 $H5"
+fi
+M="python3 $HERE/mkinitramfs.py"
+$M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.cpio.gz"
+$M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.again.cpio.gz" >/dev/null
+cmp -s "$OUT/initramfs-$P.cpio.gz" "$OUT/initramfs-$P.again.cpio.gz" && echo "REPRODUCTIBLE : deux archives identiques" \
+  || { echo "ÉCHEC : archive non reproductible"; exit 1; }
+rm -f "$OUT/initramfs-$P.again.cpio.gz"
+R="$OUT/racine-$P"; rm -rf "$R"; $M --extract "$OUT/initramfs-$P.cpio.gz" "$R" >/dev/null
+$GATE "$R" | tail -1
+# essai de sat-init hors PID 1 : aucun montage, aucun exec ; racine extraite
+mkdir -p "$R/proc" && printf 'console=tty0 sat.rotation=90 sat.demo_data\n' >"$R/proc/cmdline"
+qemu-arm -cpu "$CPU" "$R/init" --dry-run "$R" 2>&1 | sed 's/^/  /'
+rm -rf "$R/proc"
+ls -l "$OUT/initramfs-$P.cpio.gz" | awk '{print "initramfs " $5 " octets"}'
+python3 "$HERE/test_r10.py" "$OUT/initramfs-$P.cpio.gz" | tail -1

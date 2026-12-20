@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <stdint.h>
 #include <unistd.h>
 #include <linux/fb.h>
 #include <linux/input.h>
@@ -76,21 +77,51 @@ int sat_evdev_open(const char *path, SatCalib *c) {
 }
 
 /* État courant relu dans le noyau : nombre de contacts posés, ou -1 si inconnu.
- * EVIOCGMTSLOTS (TRACKING_ID par slot) puis, à défaut, EVIOCGKEY (BTN_TOUCH). */
+ * MT B : EVIOCGMTSLOTS sur le nombre RÉEL de slots (EVIOCGABS(ABS_MT_SLOT)) ;
+ * toute valeur non renseignée par le noyau = état inconnu (jamais une preuve).
+ * Périphérique non MT : EVIOCGKEY (BTN_TOUCH). */
+#define SAT_MAX_SLOTS 64
 int sat_evdev_contacts(int fd) {
-    struct { uint32_t code; int32_t values[16]; } slots;
-    memset(&slots, 0, sizeof slots);
-    slots.code = ABS_MT_TRACKING_ID;
-    if (ioctl(fd, EVIOCGMTSLOTS(sizeof slots), &slots) >= 0) {
+    int lo, hi;
+    if (abs_range(fd, ABS_MT_SLOT, &lo, &hi) == 0) {
+        if (lo != 0 || hi < 0 || hi >= SAT_MAX_SLOTS) return -1;
+        int nslots = hi + 1;
+        struct { uint32_t code; int32_t values[SAT_MAX_SLOTS]; } slots;
+        const int32_t UNSET = INT32_MIN;
+        slots.code = ABS_MT_TRACKING_ID;
+        for (int i = 0; i < SAT_MAX_SLOTS; i++) slots.values[i] = UNSET;
+        size_t len = sizeof(uint32_t) + (size_t)nslots * sizeof(int32_t);
+        if (ioctl(fd, EVIOCGMTSLOTS(len), &slots) < 0) return -1;
         int n = 0;
-        for (int i = 0; i < 16; i++) if (slots.values[i] >= 0) n++;
+        for (int i = 0; i < nslots; i++) {
+            if (slots.values[i] == UNSET) return -1;     /* non renseigné : inconnu */
+            if (slots.values[i] >= 0) n++;
+        }
         return n;
     }
-    unsigned char keys[KEY_MAX / 8 + 1];
+    unsigned char keys[KEY_MAX / 8 + 1], caps[KEY_MAX / 8 + 1];
+    memset(caps, 0, sizeof caps);
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof caps), caps) < 0 || !((caps[BTN_TOUCH / 8] >> (BTN_TOUCH % 8)) & 1))
+        return -1;                                       /* BTN_TOUCH non annoncé : pas de preuve possible */
     memset(keys, 0, sizeof keys);
-    if (ioctl(fd, EVIOCGKEY(sizeof keys), keys) >= 0)
-        return (keys[BTN_TOUCH / 8] >> (BTN_TOUCH % 8)) & 1;
-    return -1;
+    if (ioctl(fd, EVIOCGKEY(sizeof keys), keys) < 0) return -1;
+    return (keys[BTN_TOUCH / 8] >> (BTN_TOUCH % 8)) & 1;
+}
+
+/* Positions courantes du slot 0 (MT B), pour ne pas dépendre de valeurs que le
+ * noyau ne renverra pas tant qu'elles ne changent pas. */
+static int slot0_pos(int fd, int *x, int *y) {
+    int lo, hi;
+    if (abs_range(fd, ABS_MT_SLOT, &lo, &hi) || lo != 0 || hi < 0 || hi >= SAT_MAX_SLOTS) return -1;
+    struct { uint32_t code; int32_t values[SAT_MAX_SLOTS]; } v;
+    size_t len = sizeof(uint32_t) + (size_t)(hi + 1) * sizeof(int32_t);
+    v.code = ABS_MT_POSITION_X; v.values[0] = INT32_MIN;
+    if (ioctl(fd, EVIOCGMTSLOTS(len), &v) < 0 || v.values[0] == INT32_MIN) return -1;
+    *x = v.values[0];
+    v.code = ABS_MT_POSITION_Y; v.values[0] = INT32_MIN;
+    if (ioctl(fd, EVIOCGMTSLOTS(len), &v) < 0 || v.values[0] == INT32_MIN) return -1;
+    *y = v.values[0];
+    return 0;
 }
 
 static void put(SatInput *in, SatEvent *out, int *n, int max, const SatEvent *e) {
@@ -116,8 +147,10 @@ int sat_evdev_read(int fd, SatInput *in, uint64_t now_ms, SatEvent *out, int max
         for (size_t i = 0; i < (size_t)r / sizeof ev[0]; i++) {
             SatEvent e;
             if (sat_input_feed(in, ev[i].type, ev[i].code, ev[i].value, now_ms, &e)) put(in, out, &n, max, &e);
-            if (in->want_resync && !in->dropped) {   /* après la trame de perte : relire l'état réel */
+            if (in->want_resync && !in->dropped) {   /* relâchement candidat ou fin de perte : relire l'état réel */
                 if (sat_input_resync(in, sat_evdev_contacts(fd), now_ms, &e)) put(in, out, &n, max, &e);
+                int px, py;
+                if (in->mt_b_seen && slot0_pos(fd, &px, &py) == 0) sat_input_set_slot0_pos(in, px, py);
             }
         }
     }

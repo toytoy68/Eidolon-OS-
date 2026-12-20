@@ -56,6 +56,8 @@ typedef struct {
     int raw_x, raw_y, have_x, have_y;
     int btn_touch, pressure, have_pressure;
     int cur_slot, slot0_active, other_slots;   /* MT B : slot0_active, masque des autres */
+    int mt_b_seen;                             /* protocole MT B identifié (persistant) */
+    int slot_overflow;                         /* contact dans un slot ≥ 31 : non suivi */
     int mt_a_count, mt_a_frame, mt_a_seen;     /* MT A : contacts dans la trame */
     int dropped;                               /* SYN_DROPPED reçu, attendre SYN_REPORT */
     int saw_release;                           /* relâchement EXPLICITE vu dans la trame */
@@ -64,7 +66,8 @@ typedef struct {
     int blocked;          /* aucun DOWN tant que « tous levés » n'est pas confirmé */
     int proof_needed;     /* la confirmation exige un relâchement explicite ou un état noyau */
     int need_up;          /* CANCEL émis : le moteur attend un UP « tous levés » */
-    int want_resync;      /* SYN_DROPPED : la couche Linux doit relire l'état du noyau */
+    int want_resync;      /* la couche Linux doit relire l'état du noyau */
+    int kernel_proof;     /* le noyau a vu des contacts : seule une relecture noyau (0) débloque */
     /* file des gestes non encore remis (couche Linux) */
     SatEvent q[SAT_QUEUE];
     int q_head, q_len;
@@ -84,9 +87,16 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
 /* Veille, perte du périphérique : CANCEL si un geste était actif, puis blocage
  * avec preuve exigée. */
 int sat_input_reset(SatInput *in, uint64_t now_ms, SatEvent *out);
-/* État relu dans le noyau (EVIOCGKEY / EVIOCGMTSLOTS) : contacts = nombre de
- * contacts posés, ou -1 si inconnu. 0 lève le blocage (UP si le moteur l'attend). */
+/* État relu dans le noyau (EVIOCGMTSLOTS sur le nombre RÉEL de slots, sinon
+ * EVIOCGKEY pour un périphérique non MT) : contacts = nombre de contacts posés,
+ * ou -1 si inconnu. Seul 0 lève le blocage (UP si le moteur l'attend). Après un
+ * état > 0 ou inconnu, un relâchement vu dans le flux ne suffit plus : il
+ * déclenche une NOUVELLE relecture (want_resync). */
 int sat_input_resync(SatInput *in, int contacts, uint64_t now_ms, SatEvent *out);
+/* Positions du slot 0 relues dans le noyau (EVIOCGMTSLOTS) après une relecture d'état. */
+void sat_input_set_slot0_pos(SatInput *in, int raw_x, int raw_y);
+/* Gestes en attente dans la file interne (à vider même sans données noyau). */
+int sat_input_pending(const SatInput *in);
 /* À l'ouverture : un doigt déjà posé ne doit pas devenir un appui. Bloque si contacts != 0. */
 void sat_input_open_state(SatInput *in, int contacts);
 

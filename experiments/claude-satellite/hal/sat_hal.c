@@ -131,7 +131,7 @@ static int emit(SatInput *in, SatEvType t, int x, int y, uint64_t now, SatEvent 
 static void clear_raw(SatInput *in) {
     in->raw_x = in->raw_y = in->have_x = in->have_y = 0;
     in->btn_touch = in->pressure = in->have_pressure = 0;
-    in->cur_slot = in->slot0_active = in->other_slots = 0;
+    in->cur_slot = in->slot0_active = in->other_slots = in->slot_overflow = 0;   /* mt_b_seen conservé */
     in->mt_a_count = in->mt_a_frame = in->mt_a_seen = 0;
     in->saw_release = 0;
 }
@@ -153,14 +153,21 @@ int sat_input_reset(SatInput *in, uint64_t now, SatEvent *out) {
 
 int sat_input_resync(SatInput *in, int contacts, uint64_t now, SatEvent *out) {
     in->want_resync = 0;
-    if (contacts < 0) return 0;              /* état inconnu : rester bloqué */
-    if (contacts > 0) { in->blocked = 1; in->proof_needed = 1; return 0; }
+    if (contacts != 0) {                     /* contacts posés ou état inconnu : rester bloqué, */
+        in->blocked = 1; in->proof_needed = 1; in->kernel_proof = 1;   /* et n'accepter qu'un 0 du noyau */
+        return 0;
+    }
+    in->kernel_proof = 0;
     if (in->blocked || in->need_up) { clear_raw(in); return unblock(in, now, out); }
     return 0;
 }
 
+int sat_input_pending(const SatInput *in) { return in->q_len; }
+
+void sat_input_set_slot0_pos(SatInput *in, int x, int y) { in->raw_x = x; in->raw_y = y; in->have_x = in->have_y = 1; }
+
 void sat_input_open_state(SatInput *in, int contacts) {
-    if (contacts != 0) { in->blocked = 1; in->proof_needed = 1; }
+    if (contacts != 0) { in->blocked = 1; in->proof_needed = 1; in->kernel_proof = 1; }
 }
 
 static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
@@ -172,13 +179,25 @@ static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
         multi = in->mt_a_frame > 1;
         if (in->mt_a_frame == 0) release = 1;   /* trame MT A sans contact = relâchement explicite */
         in->mt_a_frame = 0;
+    } else if (in->mt_b_seen) {
+        /* MT B : seul le slot 0 porte le geste ; BTN_TOUCH (émulation du pointeur)
+         * peut refléter un AUTRE slot et ses coordonnées ne sont pas les nôtres */
+        touching = in->slot0_active;
+        multi = (in->other_slots != 0 || in->slot_overflow) && (in->slot0_active || in->down);
     } else {
-        touching = in->slot0_active || in->btn_touch;
-        multi = in->other_slots != 0 && (in->slot0_active || in->down);
+        touching = in->btn_touch;
+        multi = 0;
     }
     if (in->have_pressure && in->c.pressure_min > 0 && in->pressure < in->c.pressure_min) touching = 0;
     int have_pos = in->have_x && in->have_y;       /* coordonnée partielle = inutilisable */
-    int any_contact = touching || in->other_slots;
+    int any_contact = touching || in->other_slots || in->slot_overflow || (in->mt_b_seen && in->btn_touch);
+
+    /* contact apparu hors du slot 0 alors qu'aucun geste n'est en cours :
+     * pas un appui ; bloquer jusqu'à « tous levés » (aucun CANCEL : le moteur est au repos) */
+    if (in->mt_b_seen && !in->down && !in->blocked && !in->slot0_active && (in->other_slots || in->slot_overflow)) {
+        in->blocked = 1;
+        return 0;
+    }
 
     if (multi) {                                   /* second doigt : annulation et blocage */
         int active = in->down;
@@ -187,7 +206,10 @@ static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
         return 0;
     }
     if (in->blocked) {                             /* attendre « tous levés » confirmé */
-        if (!any_contact && (!in->proof_needed || release)) return unblock(in, now, out);
+        if (!any_contact && (!in->proof_needed || release)) {
+            if (in->kernel_proof) { in->want_resync = 1; return 0; }   /* relâchement candidat : relire le noyau */
+            return unblock(in, now, out);
+        }
         return 0;
     }
     if (touching && !have_pos) return 0;           /* position incomplète : attendre */
@@ -228,11 +250,17 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
     if (type == EV_KEY_ && code == BTN_TOUCH_) { in->btn_touch = value != 0; if (!value) in->saw_release = 1; return 0; }
     if (type != EV_ABS_) return 0;
     switch (code) {
-    case ABS_X_: if (!in->mt_a_seen && !in->slot0_active) { in->raw_x = value; in->have_x = 1; } break;
-    case ABS_Y_: if (!in->mt_a_seen && !in->slot0_active) { in->raw_y = value; in->have_y = 1; } break;
+    case ABS_X_: if (!in->mt_a_seen && !in->mt_b_seen) { in->raw_x = value; in->have_x = 1; } break;   /* ST seulement */
+    case ABS_Y_: if (!in->mt_a_seen && !in->mt_b_seen) { in->raw_y = value; in->have_y = 1; } break;
     case ABS_PRESSURE_: case ABS_MT_PRESSURE_: if (in->cur_slot == 0) { in->pressure = value; in->have_pressure = 1; } break;
-    case ABS_MT_SLOT_: in->cur_slot = value; break;
+    case ABS_MT_SLOT_: in->cur_slot = value; in->mt_b_seen = 1; break;
     case ABS_MT_TRACKING_ID_:
+        if (!in->mt_a_seen) in->mt_b_seen = 1;
+        if (in->cur_slot < 0 || in->cur_slot >= 31) {           /* slot non suivi : prudence */
+            if (value >= 0) in->slot_overflow = 1;
+            else { in->slot_overflow = 0; in->blocked = 1; in->kernel_proof = 1; in->saw_release = 1; }
+            break;
+        }
         if (in->cur_slot == 0) {
             in->slot0_active = value >= 0;
             if (value < 0) in->saw_release = 1;   /* positions conservées : le noyau n'envoie que les changements */

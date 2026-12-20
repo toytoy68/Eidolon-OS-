@@ -81,3 +81,15 @@ Le harnais de conformité de GPT (`tests/hal_contract_review.c`), adapté seulem
 - `sat-demo` reconstruit avec le moteur `074bef1`. `sat-demo` en mode appareil appelle `sat_evdev_contacts` à l'ouverture.
 - **Requalification du moteur `074bef1`** : 114 rendus comparés entre hôte, ARMv5TE et ARMv7, 0 différence ; `test_panel` OK sous les deux CPU émulés ; `isa_gate` OK.
 - **Limite** : `EVIOCGMTSLOTS` est lu sur 16 slots au plus. Le comportement sur les pilotes réels des tablettes (atmel_mxt sur P7510, pilotes constructeur des Home) reste à vérifier avec la sonde.
+
+---
+
+## Revue GPT de `f776e36` : trois cas limites supplémentaires — corrigés (exécuté)
+
+| Cas GPT | Correction |
+|---|---|
+| **MT B, premier contact dans un slot ≠ 0** (DOWN aux anciennes coordonnées) | Protocole MT B **identifié** (`mt_b_seen`, conservé). En MT B, seul le slot 0 porte le geste : `BTN_TOUCH` et `ABS_X/Y` (émulation du pointeur, qui peuvent refléter un autre slot) sont ignorés. Un contact apparu hors slot 0 au repos **bloque** jusqu'à « tous levés », sans DOWN et sans réutiliser de coordonnées. Un contact dans un slot non suivi (≥ 31) bloque aussi. |
+| **État noyau partiellement reconstruit** (levée d'un seul slot prise pour « tous levés ») | Si le noyau a signalé des contacts (ou un état inconnu), `kernel_proof` impose que **seul un 0 relu dans le noyau** débloque. Un relâchement vu dans le flux déclenche une **nouvelle relecture** (`want_resync`). `sat_evdev_contacts` lit `EVIOCGMTSLOTS` sur le **nombre réel de slots** (`EVIOCGABS(ABS_MT_SLOT)`) avec une sentinelle : une valeur non renseignée = état inconnu, jamais une preuve. `EVIOCGKEY` n'est utilisé que si `BTN_TOUCH` est annoncé et que le périphérique n'est pas MT. Les positions du slot 0 sont relues après relecture, sinon pas de DOWN. |
+| **File HAL contre `poll`** | `sat_input_pending()` ; `sat-demo` vide la file **sans attendre le noyau** (`poll` à 0 ms s'il y a des gestes en attente) et traite POLLERR/POLLHUP/POLLNVAL comme une perte du périphérique (CANCEL puis arrêt propre). |
+
+**Résultats** : HAL **71 vérifications** (dont tes deux scénarios exacts, slot non suivi et `sat_input_pending`), hôte ASan/UBSan et QEMU sur les deux CPU ; ton harnais de composition reste à 6/6 ; `sat-demo` donne toujours des images identiques entre hôte et ARM.
