@@ -1,0 +1,28 @@
+/* Host-only PPM writer; panel.c is the embedded render core. */
+#include "panel.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+static int number(const char*s,int lo,int hi,int*out){
+    char *tail;errno=0;long n=strtol(s,&tail,10);if(errno||!*s||*tail||n<lo||n>hi)return -1;*out=(int)n;return 0;
+}
+int main(int argc,char**argv){
+    if(argc!=11&&argc!=12){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT]\n",argv[0]);return 2;}
+    int w,h,p,online,has,solar,house,batt,alerts,age;
+    if(number(argv[1],800,1280,&w)||number(argv[2],480,800,&h)||number(argv[3],0,3,&p)||
+       number(argv[4],0,1,&online)||number(argv[5],0,1,&has)||number(argv[6],0,99999,&solar)||
+       number(argv[7],0,99999,&house)||number(argv[8],0,100,&batt)||number(argv[9],0,99,&alerts)||
+       number(argv[10],0,86400000,&age)||!((w==800&&h==480)||(w==1280&&h==800)))return 2;
+    int press=0;if(argc==12&&number(argv[11],0,1,&press))return 2;
+    PanelState st;panel_init(&st,1);panel_connect(&st,1);
+    if(has&&panel_snapshot(&st,solar,house,batt,alerts))return 2;
+    panel_tick(&st,(uint64_t)age);panel_connect(&st,online);st.page=(PanelPage)p;
+    if(press){PanelRect r=panel_ptt_rect(w,h);panel_pointer(&st,w,h,r.x+r.w/2,r.y+r.h/2,1);}
+    uint16_t *pixels=calloc((size_t)w*h,sizeof *pixels);if(!pixels)return 1;
+    PanelSurface s={pixels,w,h,w};int ret=panel_draw(&st,s);
+    if(ret==0){printf("P6\n%d %d\n255\n",w,h);for(int i=0;i<w*h;i++){uint16_t c=pixels[i];
+      unsigned char rgb[3]={(unsigned char)(((c>>11)&31)*255/31),(unsigned char)(((c>>5)&63)*255/63),(unsigned char)((c&31)*255/31)};
+      if(fwrite(rgb,1,3,stdout)!=3){ret=-1;break;}}}
+    free(pixels);return ret||fflush(stdout)==EOF?1:0;
+}
