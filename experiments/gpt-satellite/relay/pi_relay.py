@@ -15,10 +15,14 @@ import time
 from zoneinfo import ZoneInfo
 
 HELLO, WELCOME, SNAP_GET, SNAPSHOT, CLOCK_GET, CLOCK, PING, PONG, VOICE_BEGIN, VOICE_END, VOICE_ACK = range(1, 12)
+CHAT_BEGIN, CHAT_WRITE, CHAT_SEND, CHAT_POLL, CHAT_ACK, CHAT_CHUNK = range(12,18)
 HEADER = struct.Struct("!4sBBHI")
 MAX_BODY = 48
 MAX_SEQ = 0x7fffffff
-DISPLAY, VOICE = 1, 2
+DISPLAY, VOICE, CHAT = 1, 2, 4
+CHAT_PROMPT = 512
+CHAT_REPLY = 2048
+CHAT_SECONDS = 120
 IDLE_SECONDS = 5
 VOICE_SECONDS = 15
 MAX_CLIENTS = 4
@@ -27,7 +31,7 @@ class ProtocolError(ValueError):
     pass
 
 def frame(kind, seq, body=b""):
-    if kind not in range(1,12) or not 1<=seq<=MAX_SEQ or len(body)>MAX_BODY:
+    if kind not in range(1,18) or not 1<=seq<=MAX_SEQ or len(body)>MAX_BODY:
         raise ProtocolError("frame")
     return HEADER.pack(b"EDL1",kind,0,len(body),seq)+body
 
@@ -46,29 +50,63 @@ def read_exact(sock, size, deadline):
 
 def receive(sock, deadline):
     magic,kind,flags,size,seq=HEADER.unpack(read_exact(sock,HEADER.size,deadline))
-    if magic!=b"EDL1" or flags or kind not in range(1,12) or size>MAX_BODY or not 1<=seq<=MAX_SEQ:
+    if magic!=b"EDL1" or flags or kind not in range(1,18) or size>MAX_BODY or not 1<=seq<=MAX_SEQ:
         raise ProtocolError("header")
     return kind,seq,read_exact(sock,size,deadline)
 
+def chat_text(data):
+    if not data:
+        raise ProtocolError("empty text")
+    try:
+        text=data.decode("utf-8",errors="strict")
+    except UnicodeError as exc:
+        raise ProtocolError("invalid UTF-8") from exc
+    for ch in text:
+        v=ord(ch)
+        if (v<32 and v!=10) or 127<=v<=159 or v in (0x061c,0x200e,0x200f) or 0x202a<=v<=0x202e or 0x2066<=v<=0x2069:
+            raise ProtocolError("control character")
+    return text
+
+def chunk_text(data,limit=47):
+    n=min(len(data),limit)
+    while n<len(data) and data[n]&0xc0==0x80:
+        n-=1
+    return data[:n],data[n:]
+
 class Session:
-    def __init__(self,timezone,clock=time.monotonic):
+    def __init__(self,timezone,clock=time.monotonic,chat_enabled=False):
         self.zone=timezone
         self.clock=clock
         self.seq=0
         self.caps=0
         self.voice_deadline=None
+        self.chat_enabled=chat_enabled
+        self.chat_stage=0
+        self.chat_deadline=None
+        self.chat_prompt=bytearray()
+        self.chat_reply=b""
+        self.chat_visual=False
+        self.chat_wait=False
 
     def handle(self,kind,seq,body):
         now=self.clock()
         if self.voice_deadline is not None and now>=self.voice_deadline:
             raise ProtocolError("voice expired: close session")
+        if self.chat_deadline is not None and now>=self.chat_deadline:
+            raise ProtocolError("chat expired")
         if seq!=self.seq+1 or seq>MAX_SEQ:
             raise ProtocolError("sequence")
         if not self.caps:
-            if kind!=HELLO or len(body)!=1 or body[0] not in (DISPLAY,DISPLAY|VOICE):
+            if kind!=HELLO or len(body)!=1 or body[0] not in ((DISPLAY,DISPLAY|VOICE,DISPLAY|CHAT,DISPLAY|VOICE|CHAT) if self.chat_enabled else (DISPLAY,DISPLAY|VOICE)):
                 raise ProtocolError("hello")
             self.caps=body[0];self.seq=seq
             return frame(WELCOME,seq,bytes([self.caps,1]))
+        if kind in (CHAT_BEGIN,CHAT_WRITE,CHAT_SEND,CHAT_POLL):
+            if not self.caps&CHAT or self.voice_deadline is not None:
+                raise ProtocolError("chat unavailable")
+            response=self.handle_chat(kind,seq,body,now)
+            self.seq=seq
+            return response
         if body:
             raise ProtocolError("nonempty request")
         self.seq=seq
@@ -85,8 +123,8 @@ class Session:
         if not self.caps&VOICE:
             raise ProtocolError("not voice-capable")
         if kind==VOICE_BEGIN:
-            if self.voice_deadline is not None:
-                raise ProtocolError("duplicate begin")
+            if self.voice_deadline is not None or self.chat_stage:
+                raise ProtocolError("duplicate begin or chat busy")
             self.voice_deadline=now+VOICE_SECONDS
             return frame(VOICE_ACK,seq,b"\1")
         if kind==VOICE_END:
@@ -94,22 +132,69 @@ class Session:
             return frame(VOICE_ACK,seq,b"\0")
         raise ProtocolError("request type")
 
+    def handle_chat(self,kind,seq,body,now):
+        if kind==CHAT_BEGIN and not body and self.chat_stage==0:
+            self.chat_stage=1
+            self.chat_deadline=now+CHAT_SECONDS
+            self.chat_prompt.clear()
+            return frame(CHAT_ACK,seq)
+        if kind==CHAT_WRITE and self.chat_stage==1 and 0<len(body)<=MAX_BODY:
+            chat_text(body)
+            if len(self.chat_prompt)+len(body)>CHAT_PROMPT:
+                raise ProtocolError("prompt too long")
+            self.chat_prompt.extend(body)
+            return frame(CHAT_ACK,seq)
+        if kind==CHAT_SEND and not body and self.chat_stage==1:
+            prompt=chat_text(bytes(self.chat_prompt))
+            if not prompt.strip(" \n"):
+                raise ProtocolError("blank prompt")
+            # LAB ONLY. No LLM, commands, house data, persistent chat or logs.
+            self.chat_visual=any(word in prompt.casefold() for word in ("graphique","énergie","energie","solaire"))
+            answer=("Mode laboratoire : voici un exemple de réponse progressive. "
+                    "Les informations sont fictives. "
+                    "La connexion au Core Eidolon sera une étape séparée.")
+            if self.chat_visual:
+                answer+=" Le graphique compare la production solaire et la consommation de la maison."
+            self.chat_reply=answer.encode("utf-8")
+            if len(self.chat_reply)>CHAT_REPLY:
+                raise ProtocolError("reply too long")
+            self.chat_prompt.clear()
+            self.chat_stage=2
+            self.chat_wait=True
+            return frame(CHAT_ACK,seq)
+        if kind==CHAT_POLL and not body and self.chat_stage==2:
+            if self.chat_wait:
+                self.chat_wait=False
+                return frame(CHAT_CHUNK,seq,b"\0")
+            if self.chat_reply:
+                part,self.chat_reply=chunk_text(self.chat_reply)
+                return frame(CHAT_CHUNK,seq,b"\1"+part)
+            if self.chat_visual:
+                self.chat_visual=False
+                return frame(CHAT_CHUNK,seq,struct.pack("!BBII",3,1,1440,350))
+            self.chat_stage=0
+            self.chat_deadline=None
+            return frame(CHAT_CHUNK,seq,b"\2")
+        raise ProtocolError("chat state or payload")
+
 def allow_fingerprint(cert,allowed):
     got=hashlib.sha256(cert).digest()
     return any(hmac.compare_digest(got,value) for value in allowed)
 
-def serve_client(raw,ctx,allowed,zone):
+def serve_client(raw,ctx,allowed,zone,chat_enabled=False):
     try:
         raw.settimeout(3)
         with ctx.wrap_socket(raw,server_side=True) as conn:
             cert=conn.getpeercert(binary_form=True)
             if not cert or not allow_fingerprint(cert,allowed):
                 return
-            s=Session(zone)
+            s=Session(zone,chat_enabled=chat_enabled)
             while True:
                 deadline=time.monotonic()+IDLE_SECONDS
                 if s.voice_deadline is not None:
                     deadline=min(deadline,s.voice_deadline)
+                if s.chat_deadline is not None:
+                    deadline=min(deadline,s.chat_deadline)
                 kind,seq,body=receive(conn,deadline)
                 response=s.handle(kind,seq,body)
                 remaining=deadline-time.monotonic()
@@ -134,6 +219,7 @@ def main():
     p.add_argument("--port",type=int,default=8766)
     p.add_argument("--ca",required=True);p.add_argument("--cert",required=True);p.add_argument("--key",required=True)
     p.add_argument("--allow-client-sha256",type=fingerprint,action="append",required=True)
+    p.add_argument("--chat-lab",action="store_true",help="enable synthetic chat only")
     p.add_argument("--timezone",default="Europe/Paris")
     a=p.parse_args()
     address=ipaddress.IPv4Address(a.bind)
@@ -150,7 +236,7 @@ def main():
     slots=threading.BoundedSemaphore(MAX_CLIENTS)
     def worker(raw):
         try:
-            serve_client(raw,ctx,a.allow_client_sha256,zone)
+            serve_client(raw,ctx,a.allow_client_sha256,zone,a.chat_lab)
         finally:
             slots.release()
     with socket.socket() as listener:

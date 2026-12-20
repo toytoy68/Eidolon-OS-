@@ -40,7 +40,7 @@ class TLSIntegration(unittest.TestCase):
         cls.allowed=hashlib.sha256(run("x509","-in","tablet-lab.crt","-outform","DER")).hexdigest()
         pub=run("x509","-in","eidolon-pi-lab.crt","-pubkey","-noout")
         cls.pin=hashlib.sha256(run("pkey","-pubin","-outform","DER",inp=pub)).hexdigest()
-        cls.server=subprocess.Popen([sys.executable,str(ROOT/"relay/pi_relay.py"),"--port","0","--ca",str(cls.d/"ca.crt"),
+        cls.server=subprocess.Popen([sys.executable,str(ROOT/"relay/pi_relay.py"),"--port","0","--chat-lab","--ca",str(cls.d/"ca.crt"),
              "--cert",str(cls.d/"eidolon-pi-lab.crt"),"--key",str(cls.d/"eidolon-pi-lab.key"),"--allow-client-sha256",cls.allowed],
              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         cls.addClassCleanup(cls.stop_server)
@@ -58,11 +58,12 @@ class TLSIntegration(unittest.TestCase):
         except subprocess.TimeoutExpired:
             cls.server.kill();cls.server.communicate()
 
-    def native(self,*,pin=None,name="eidolon-pi-lab",client="tablet-lab",port=None,voice=False,watch=False):
+    def native(self,*,pin=None,name="eidolon-pi-lab",client="tablet-lab",port=None,voice=False,watch=False,chat=False):
         args=[str(ROOT/"build/native-demo"),"127.0.0.1",str(self.port if port is None else port),name,
               str(self.d/"ca.crt"),str(self.d/f"{client}.crt"),str(self.d/f"{client}.key"),self.pin if pin is None else pin]
         if voice:args.append("voice")
         elif watch:args.append("watch")
+        elif chat:args.append("chat")
         return subprocess.run(args,capture_output=True,text=True,timeout=15)
 
     def test_native_snapshot_and_clock(self):
@@ -83,6 +84,13 @@ class TLSIntegration(unittest.TestCase):
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertGreaterEqual(r.stdout.count("snapshot "),2)
         self.assertIn("pong",r.stdout)
+
+    def test_native_chat_and_visual(self):
+        r=self.native(chat=True)
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertIn("chat: Mode laboratoire",r.stdout)
+        self.assertIn("visual: 1440 350",r.stdout)
+        self.assertNotIn("voice simulated",r.stdout)
 
     def test_wrong_spki_pin(self):
         r=self.native(pin="00"*32)

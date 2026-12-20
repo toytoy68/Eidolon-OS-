@@ -164,4 +164,44 @@ static void check_size(int w,int h){
     assert(panel_draw(&s,(PanelSurface){buf,799,h,stride})==-1);
     free(copy);free(buf);
 }
-int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+static void check_chat(int w,int h){
+    PanelState s;panel_init(&s,1);panel_connect(&s,1);
+    tap(&s,w,h,panel_chat_rect(w,h));assert(s.page==PANEL_CHAT);
+    tap(&s,w,h,panel_chat_keyboard_rect(w,h,0));assert(s.chat_keyboard);
+    tap(&s,w,h,panel_chat_key_rect(w,h,0));
+    tap(&s,w,h,panel_chat_key_rect(w,h,31));
+    tap(&s,w,h,panel_chat_key_rect(w,h,10));assert(!strcmp(s.chat_draft,"aé"));
+    tap(&s,w,h,panel_chat_key_rect(w,h,33));assert(!strcmp(s.chat_draft,"a"));
+    assert(panel_chat_edit(&s,"")==-1);
+    assert(panel_chat_edit(&s,"\xC0\x80")==-1);
+    assert(panel_chat_edit(&s,"\xE2\x80\xAE")==-1);
+    assert(panel_chat_edit(&s," é")==0);
+    PanelRect send=panel_chat_send_rect(w,h,1);
+    tap(&s,w,h,send);assert(s.chat_phase==CHAT_IDLE); /* no capability */
+    s.chat_capable=1;
+    panel_pointer(&s,w,h,send.x+1,send.y+1,PANEL_DOWN,s.now_ms);
+    panel_pointer(&s,w,h,0,0,PANEL_MOVE,s.now_ms);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.chat_phase==CHAT_IDLE);
+    panel_pointer(&s,w,h,send.x+1,send.y+1,PANEL_DOWN,s.now_ms);
+    assert(s.chat_phase==CHAT_IDLE);
+    panel_pointer(&s,w,h,-1,-1,PANEL_CANCEL,s.now_ms);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.chat_phase==CHAT_IDLE);
+    tap(&s,w,h,send);assert(s.chat_phase==CHAT_BUSY&&!s.chat_keyboard&&!s.chat_draft_len);
+    assert(!strcmp(s.chat_question,"a é")&&!s.pressing);
+    assert(panel_chat_append(&s,(const uint8_t*)"Réponse",8)==0);
+    assert(panel_chat_append(&s,(const uint8_t*)"\0",1)==-1);
+    assert(panel_chat_visual(&s,1440,350)==0&&panel_chat_visual(&s,1,2)==-1);
+    panel_chat_finish(&s);assert(s.chat_phase==CHAT_DONE);
+    /* Guarded rendering at both sizes, including graph + keyboard. */
+    size_t n=(size_t)w*h;uint16_t*buf=malloc((n+2)*sizeof *buf);assert(buf);
+    buf[0]=buf[n+1]=0x1234;assert(!panel_draw(&s,(PanelSurface){buf+1,w,h,w}));
+    tap(&s,w,h,panel_chat_keyboard_rect(w,h,0));assert(!panel_draw(&s,(PanelSurface){buf+1,w,h,w}));
+    assert(buf[0]==0x1234&&buf[n+1]==0x1234);free(buf);
+    char full[PANEL_CHAT_PROMPT+1];memset(full,'x',sizeof full-1);full[sizeof full-1]=0;
+    assert(!panel_chat_edit(&s,full)&&panel_chat_edit(&s,"x")==-1);
+    panel_chat_backspace(&s);assert(s.chat_draft_len==PANEL_CHAT_PROMPT-1);
+    tap(&s,w,h,panel_chat_send_rect(w,h,1));assert(s.chat_phase==CHAT_BUSY&&!s.chat_visual);
+    tap(&s,w,h,panel_chat_send_rect(w,h,0));assert(s.chat_cancel);
+    panel_connect(&s,0);assert(s.chat_phase==CHAT_STOPPED&&!s.chat_cancel);
+}
+int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

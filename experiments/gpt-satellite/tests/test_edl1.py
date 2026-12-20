@@ -23,6 +23,65 @@ class EDL1Test(unittest.TestCase):
         self.assertEqual(self.decode(self.s.handle(p.HELLO,1,bytes([3 if voice else 1]))),
                          (p.WELCOME,1,bytes([3 if voice else 1,1])))
 
+    def chat_session(self,voice=False):
+        self.s=p.Session(ZoneInfo("UTC"),clock=lambda:self.now,chat_enabled=True)
+        caps=p.DISPLAY|p.CHAT|(p.VOICE if voice else 0)
+        self.assertEqual(self.decode(self.s.handle(p.HELLO,1,bytes([caps]))),(p.WELCOME,1,bytes([caps,1])))
+        return self.s
+
+    def test_chat_default_off(self):
+        with self.assertRaises(p.ProtocolError):self.s.handle(p.HELLO,1,b"\5")
+        self.hello()
+        with self.assertRaises(p.ProtocolError):self.s.handle(p.CHAT_BEGIN,2,b"")
+
+    def test_chat_stream_and_graph(self):
+        s=self.chat_session()
+        self.assertEqual(self.decode(s.handle(p.CHAT_BEGIN,2,b"")),(p.CHAT_ACK,2,b""))
+        for seq,part in enumerate(["Un graphique ".encode(),"d'énergie".encode()],3):
+            self.assertEqual(self.decode(s.handle(p.CHAT_WRITE,seq,part)),(p.CHAT_ACK,seq,b""))
+        self.assertEqual(self.decode(s.handle(p.CHAT_SEND,5,b"")),(p.CHAT_ACK,5,b""))
+        t,seq,body=self.decode(s.handle(p.CHAT_POLL,6,b""))
+        self.assertEqual((t,seq,body),(p.CHAT_CHUNK,6,b"\0"))
+        chunks=[];graph=None
+        for seq in range(7,70):
+            t,_,body=self.decode(s.handle(p.CHAT_POLL,seq,b""))
+            self.assertEqual(t,p.CHAT_CHUNK)
+            self.assertLessEqual(len(body),48)
+            if body[0]==1:chunks.append(body[1:].decode("utf-8"))
+            elif body[0]==3:graph=struct.unpack("!BBII",body)
+            elif body==b"\2":break
+            else:self.fail("unexpected chunk")
+        else:self.fail("no completion")
+        self.assertIn("Mode laboratoire","".join(chunks))
+        self.assertEqual(graph,(3,1,1440,350))
+        self.assertEqual(s.chat_stage,0)
+        self.assertEqual(self.decode(s.handle(p.CHAT_BEGIN,seq+1,b""))[0],p.CHAT_ACK)
+
+    def test_chat_invalid_and_bounds(self):
+        for part in (b"",b"\xc0\x80",b"\0",b"\xc3","\u202e".encode(),b"x"*49):
+            s=self.chat_session();s.handle(p.CHAT_BEGIN,2,b"")
+            with self.assertRaises(p.ProtocolError):s.handle(p.CHAT_WRITE,3,part)
+        s=self.chat_session();s.handle(p.CHAT_BEGIN,2,b"")
+        for seq in range(3,13):s.handle(p.CHAT_WRITE,seq,b"x"*48)
+        s.handle(p.CHAT_WRITE,13,b"x"*32)
+        with self.assertRaises(p.ProtocolError):s.handle(p.CHAT_WRITE,14,b"x")
+        s=self.chat_session();s.handle(p.CHAT_BEGIN,2,b"");s.handle(p.CHAT_WRITE,3,b" ")
+        with self.assertRaises(p.ProtocolError):s.handle(p.CHAT_SEND,4,b"")
+
+    def test_chat_state_and_expiry(self):
+        for kind in (p.CHAT_SEND,p.CHAT_POLL,p.CHAT_ACK,p.CHAT_CHUNK):
+            s=self.chat_session()
+            with self.assertRaises(p.ProtocolError):s.handle(kind,2,b"")
+        s=self.chat_session();s.handle(p.CHAT_BEGIN,2,b"")
+        self.now=p.CHAT_SECONDS
+        with self.assertRaises(p.ProtocolError):s.handle(p.PING,3,b"")
+
+    def test_chat_voice_exclusive(self):
+        s=self.chat_session(True);s.handle(p.CHAT_BEGIN,2,b"")
+        with self.assertRaises(p.ProtocolError):s.handle(p.VOICE_BEGIN,3,b"")
+        s=self.chat_session(True);s.handle(p.VOICE_BEGIN,2,b"")
+        with self.assertRaises(p.ProtocolError):s.handle(p.CHAT_BEGIN,3,b"")
+
     def test_snapshot_schema(self):
         self.hello()
         t,seq,data=self.decode(self.s.handle(p.SNAP_GET,2,b""))

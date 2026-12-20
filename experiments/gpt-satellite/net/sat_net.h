@@ -7,6 +7,9 @@
 #define SAT_WIRE (SAT_HEADER+SAT_PAYLOAD)
 #define SAT_CAP_DISPLAY 1u
 #define SAT_CAP_VOICE 2u
+#define SAT_CAP_CHAT 4u
+#define SAT_CHAT_POLL_MS 250u
+#define SAT_CHAT_LIMIT_MS 120000u
 #define SAT_REQUEST_MS 2000u
 #define SAT_SNAPSHOT_MS 2000u
 #define SAT_CLOCK_MS 60000u
@@ -14,7 +17,8 @@
 typedef enum {
     SAT_HELLO=1,SAT_WELCOME=2,SAT_SNAP_GET=3,SAT_SNAPSHOT=4,
     SAT_CLOCK_GET=5,SAT_CLOCK=6,SAT_PING=7,SAT_PONG=8,
-    SAT_VOICE_BEGIN=9,SAT_VOICE_END=10,SAT_VOICE_ACK=11
+    SAT_VOICE_BEGIN=9,SAT_VOICE_END=10,SAT_VOICE_ACK=11,
+    SAT_CHAT_BEGIN=12,SAT_CHAT_WRITE=13,SAT_CHAT_SEND=14,SAT_CHAT_POLL=15,SAT_CHAT_ACK=16,SAT_CHAT_CHUNK=17
 } SatType;
 typedef struct { uint8_t type; uint32_t seq; uint16_t len; uint8_t data[SAT_PAYLOAD]; } SatFrame;
 /* header returns total expected bytes, or 0 on invalid magic/type/size/seq. */
@@ -29,6 +33,8 @@ typedef struct {
     uint32_t seq;
     uint64_t deadline,last_io,snapshot_ms,clock_ms;
     int utc_offset_minutes;
+    unsigned chat_stage;size_t chat_sent,chat_part;
+    uint64_t chat_next_ms,chat_deadline;
 } SatClient;
 typedef struct { uint64_t next_ms; unsigned failures; } SatRetry;
 /* Owner schedules reconnects with capped exponential backoff; reset only

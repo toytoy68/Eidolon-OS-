@@ -101,6 +101,70 @@ PanelRect panel_widget_rect(int w,int h,int i){
     return physical(w,h,(PanelRect){20+(i%4)*192,225+(i/4)*75,184,65});
 }
 PanelRect panel_ptt_rect(int w,int h){return physical(w,h,(PanelRect){280,303,240,51});}
+PanelRect panel_chat_rect(int w,int h){return physical(w,h,(PanelRect){462,19,130,32});}
+PanelRect panel_chat_send_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){660,keyboard?165:345,120,45});}
+PanelRect panel_chat_keyboard_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){550,keyboard?165:345,104,45});}
+PanelRect panel_chat_key_rect(int w,int h,int i){
+    if(i<0||i>=34)return (PanelRect){0,0,0,0};
+    if(i<30)return physical(w,h,(PanelRect){20+(i%10)*77,217+(i/10)*43,67,37});
+    static const PanelRect keys[]={{20,346,110,43},{136,346,120,43},{262,346,382,43},{650,346,130,43}};
+    return physical(w,h,keys[i-30]);
+}
+static const char*chat_key(int layer,int i){
+    static const char *lower[]={"a","z","e","r","t","y","u","i","o","p","q","s","d","f","g","h","j","k","l","m","w","x","c","v","b","n",",",".","?","'"};
+    static const char *upper[]={"A","Z","E","R","T","Y","U","I","O","P","Q","S","D","F","G","H","J","K","L","M","W","X","C","V","B","N","!","-",":","/"};
+    static const char *extra[]={"1","2","3","4","5","6","7","8","9","0","é","è","ê","à","â","ç","ù","û","ô","î","ë","ï","ö","ü","œ","@","(",")","+","%"};
+    return layer==2?extra[i]:layer==1?upper[i]:lower[i];
+}
+/* Strict UTF-8 scalar validator; LF allowed in replies, no C0/C1, DEL, NUL or
+ * bidi controls. Unknown printable scalars render as a single fallback. */
+int panel_chat_text_valid(const uint8_t*p,size_t n){
+    if(!p||!n)return 0;
+    for(size_t i=0;i<n;){
+        unsigned c=p[i++],v=c,k=0,min=0;
+        if(c<0x80){if(c<32&&c!=10)return 0;if(c==127)return 0;continue;}
+        if(c>=0xc2&&c<=0xdf){k=1;v=c&31;min=0x80;}
+        else if(c>=0xe0&&c<=0xef){k=2;v=c&15;min=0x800;}
+        else if(c>=0xf0&&c<=0xf4){k=3;v=c&7;min=0x10000;}
+        else return 0;
+        if(k>n-i)return 0;
+        while(k--){c=p[i++];if((c&0xc0)!=0x80)return 0;v=(v<<6)|(c&63);}
+        if(v<min||v>0x10ffff||(v>=0xd800&&v<=0xdfff)||(v>=0x80&&v<=0x9f)||
+           v==0x061c||v==0x200e||v==0x200f||(v>=0x202a&&v<=0x202e)||(v>=0x2066&&v<=0x2069))return 0;
+    }
+    return 1;
+}
+int panel_chat_edit(PanelState*s,const char*t){
+    if(!s||!t||s->chat_phase==CHAT_BUSY)return -1;
+    size_t n=strlen(t);
+    if(n>PANEL_CHAT_PROMPT-s->chat_draft_len||!panel_chat_text_valid((const uint8_t*)t,n))return -1;
+    memcpy(s->chat_draft+s->chat_draft_len,t,n+1);s->chat_draft_len+=n;return 0;
+}
+void panel_chat_backspace(PanelState*s){
+    if(s->chat_phase==CHAT_BUSY||!s->chat_draft_len)return;
+    size_t n=s->chat_draft_len-1;
+    while(n&&((unsigned char)s->chat_draft[n]&0xc0)==0x80)n--;
+    s->chat_draft[n]=0;s->chat_draft_len=n;
+}
+int panel_chat_submit(PanelState*s){
+    if(!s||s->page!=PANEL_CHAT||!s->connected||!s->chat_capable||s->pressing||s->chat_phase==CHAT_BUSY||!s->chat_draft_len)return -1;
+    size_t i=0;while(i<s->chat_draft_len&&(s->chat_draft[i]==' '||s->chat_draft[i]==10))i++;
+    if(i==s->chat_draft_len)return -1;
+    memcpy(s->chat_question,s->chat_draft,s->chat_draft_len+1);s->chat_question_len=s->chat_draft_len;
+    s->chat_draft[0]=s->chat_answer[0]=0;s->chat_draft_len=s->chat_answer_len=0;
+    s->chat_phase=CHAT_BUSY;s->chat_visual=0;s->chat_cancel=0;s->chat_scroll=0;s->chat_keyboard=0;return 0;
+}
+int panel_chat_append(PanelState*s,const uint8_t*p,size_t n){
+    if(!s||s->chat_phase!=CHAT_BUSY||n>PANEL_CHAT_REPLY-s->chat_answer_len||!panel_chat_text_valid(p,n))return -1;
+    memcpy(s->chat_answer+s->chat_answer_len,p,n);s->chat_answer_len+=n;s->chat_answer[s->chat_answer_len]=0;
+    return 0;
+}
+int panel_chat_visual(PanelState*s,int solar,int house){
+    if(s->chat_phase!=CHAT_BUSY||s->chat_visual||solar<0||solar>99999||house<0||house>99999)return -1;
+    s->chat_visual=1;s->chat_solar=solar;s->chat_house=house;return 0;
+}
+void panel_chat_finish(PanelState*s){if(s->chat_phase==CHAT_BUSY){s->chat_phase=CHAT_DONE;s->chat_cancel=0;}}
+static unsigned chat_scroll_limit(const char*t);
 static PanelRect slot_rect(int w,int h,int i){return physical(w,h,(PanelRect){352+(i%2)*218,119+(i/2)*133,210,125});}
 static int inside(PanelRect r,int x,int y){return x>=r.x&&y>=r.y&&x-r.x<r.w&&y-r.y<r.h;}
 static int valid_size(int w,int h){return (w==800&&h==480)||(w==1280&&h==800);}
@@ -138,7 +202,9 @@ void panel_init(PanelState*s,int voice){
     s->widgets[ROOM_BUREAU]=(1u<<W_HOUSE)|(1u<<W_BATTERY)|(1u<<W_ALERTS)|(1u<<W_TEMP);
 }
 void panel_cancel(PanelState*s){s->pressing=0;s->press_deadline_ms=0;}
-void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->has_snapshot=0;memset(s->room_has,0,sizeof s->room_has);}s->connected=!!connected;if(!connected)panel_cancel(s);}
+void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->has_snapshot=0;memset(s->room_has,0,sizeof s->room_has);}s->connected=!!connected;if(!connected){panel_cancel(s);s->chat_send_armed=0;
+    if(s->chat_phase==CHAT_BUSY)s->chat_phase=s->chat_cancel?CHAT_STOPPED:CHAT_FAILED;
+    s->chat_cancel=0;}}
 int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     if(!s->connected || solar<0 || solar>99999 || house<0 || house>99999 || batt<0 || batt>100 || alerts<0 || alerts>99)return -1;
     s->solar_w=solar;s->house_w=house;s->battery_pct=batt;s->alerts=alerts;
@@ -151,20 +217,42 @@ void panel_tick(PanelState*s,uint64_t now){
 void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,uint64_t now_ms){
     /* Time must be the current monotonic time at dispatch. A stale/invalid
      * event is fail-closed and cannot masquerade as a physical release. */
-    if(now_ms<s->now_ms){s->pointer_down=1;panel_cancel(s);return;}
+    if(now_ms<s->now_ms){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
     panel_tick(s,now_ms);
-    if(event==PANEL_UP){s->pointer_down=0;panel_cancel(s);return;}
-    if(event==PANEL_CANCEL){s->pointer_down=1;panel_cancel(s);return;}
+    if(event==PANEL_UP){
+        int send=s->pointer_down&&s->chat_send_armed&&s->page==PANEL_CHAT;
+        s->pointer_down=0;s->chat_send_armed=0;panel_cancel(s);
+        if(send){if(s->chat_phase==CHAT_BUSY)s->chat_cancel=1;else (void)panel_chat_submit(s);}return;
+    }
+    if(event==PANEL_CANCEL){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
     int valid=valid_size(w,h)&&x>=0&&y>=0&&x<w&&y<h;
     if(event==PANEL_MOVE){
         /* Even an orphan MOVE proves contact may exist. Never arm on MOVE. */
         s->pointer_down=1;
         if(!valid||!inside(panel_ptt_rect(w,h),x,y))panel_cancel(s);
+        if(!valid||!inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y))s->chat_send_armed=0;
         return;
     }
-    if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;panel_cancel(s);return;}
+    if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
     s->pointer_down=1; /* latch before checking coordinates, even outside screen */
     if(!valid){panel_cancel(s);return;}
+    if(inside(panel_chat_rect(w,h),x,y)){s->page=PANEL_CHAT;panel_cancel(s);return;}
+    if(s->page==PANEL_CHAT){
+        if(inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y)){s->chat_send_armed=s->chat_phase==CHAT_BUSY||(s->connected&&s->chat_capable&&s->chat_draft_len);return;}
+        if(inside(panel_chat_keyboard_rect(w,h,s->chat_keyboard),x,y)){s->chat_keyboard=!s->chat_keyboard;return;}
+        if(inside(physical(w,h,(PanelRect){20,s->chat_keyboard?165:345,524,45}),x,y)){s->chat_keyboard=1;return;}
+        if(!s->chat_keyboard){
+            if(inside(physical(w,h,(PanelRect){416,178,55,34}),x,y)){if(s->chat_scroll<chat_scroll_limit(s->chat_answer))s->chat_scroll++;return;}
+            if(inside(physical(w,h,(PanelRect){416,217,55,34}),x,y)){if(s->chat_scroll)s->chat_scroll--;return;}
+        }else for(int i=0;i<34;i++)if(inside(panel_chat_key_rect(w,h,i),x,y)){
+            if(i<30)(void)panel_chat_edit(s,chat_key(s->chat_layer,i));
+            else if(i==30)s->chat_layer=s->chat_layer==1?0:1;
+            else if(i==31)s->chat_layer=s->chat_layer==2?0:2;
+            else if(i==32)(void)panel_chat_edit(s," ");
+            else panel_chat_backspace(s);
+            return;
+        }
+    }
     if((s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)&&inside(panel_edit_rect(w,h),x,y)){
        s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;return;
     }
@@ -179,7 +267,7 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
        }
     }
     for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){s->page=(PanelPage)i;panel_cancel(s);return;}
-    if(s->page==PANEL_VOICE && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000){
+    if(s->page==PANEL_VOICE && s->chat_phase!=CHAT_BUSY && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000){
        s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
 }
@@ -188,6 +276,10 @@ static void header(PanelSurface s,const PanelState*st){
     disc(s,42,26,3,TEXT);
     text(s,58,14,"Eidolon",&title_font,TEXT,BG);
     text(s,60,44,"Satellite",&small_font,DIM,BG);
+    uint16_t chat_bg=st->page==PANEL_CHAT?DARK:CARD2;
+    rounded(s,462,19,130,32,12,chat_bg);
+    rounded(s,474,27,19,13,3,TEAL);box(s,478,31,11,2,chat_bg);box(s,478,35,7,2,chat_bg);
+    text(s,503,24,"Chat",&medium_font,TEAL,chat_bg);
     rounded(s,604,19,176,32,16,CARD);
     disc(s,619,35,4,st->connected?TEAL:WARN);
     text(s,630,25,st->connected?"Relais de simulation":"Hors connexion",&small_font,st->connected?TEAL:WARN,CARD);
@@ -247,7 +339,7 @@ static void voice(PanelSurface s,const PanelState*st){
     disc(s,cx,cy,45,DARK);icon(s,1,cx,cy,TEAL,DARK);
     const int dx[]={0,51,73,51,0,-51,-73,-51},dy[]={-73,-51,0,51,73,51,0,-51};
     for(int i=0;i<8;i++)disc(s,cx+dx[i],cy+dy[i],i==phase&&st->connected?4:2,i==phase&&st->connected?TEAL:EDGE);
-    int enabled=st->connected&&st->voice_capable;
+    int enabled=st->connected&&st->voice_capable&&st->chat_phase!=CHAT_BUSY;
     uint16_t bg=enabled?TEAL:CARD2;
     rounded(s,280,303,240,51,14,bg);
     ct(s,280,317,240,st->pressing?"Relâcher pour arrêter":enabled?"Maintenir pour parler":"Non disponible",&medium_font,enabled?BG:DIM,bg);
@@ -384,6 +476,100 @@ static void customize(PanelSurface s,const PanelState*st){
     text(s,20,374,selected==4?"Retirer une information pour en ajouter une autre.":"Toucher une tuile pour l'afficher ou la masquer.",&small_font,DIM,BG);
 }
 
+/* Wrap at UTF-8 scalar boundaries (prefer spaces). We only store two
+ * pointers per iteration, so a long reply never allocates a line array. */
+static const unsigned char*chat_line(const unsigned char*p,int max,const unsigned char**end){
+    const unsigned char*start=p,*space=NULL;int used=0;
+    while(*p&&*p!=10){
+        const unsigned char*next=p;int ix=glyph_index(&next);
+        int a=lookup(&small_font,ix)->advance;
+        if(used+a>max&&p!=start)break;
+        if(*p==' ')space=p;
+        used+=a;p=next;
+    }
+    if(*p&&*p!=10&&space&&space>start){*end=space;return space+1;}
+    *end=p;return *p==10?p+1:p;
+}
+static unsigned chat_scroll_limit(const char*t){
+    const unsigned char*p=(const unsigned char*)t,*end;unsigned total=0;
+    while(*p){p=chat_line(p,370,&end);total++;}
+    return total>6?total-6:0;
+}
+static void chat_lines(PanelSurface s,int x,int y,int max,int count,const char*t,unsigned scroll,uint16_t fg,uint16_t bg){
+    const unsigned char*p=(const unsigned char*)t,*end;unsigned total=0;
+    while(*p){p=chat_line(p,max,&end);total++;}
+    unsigned skip=total>(unsigned)count?total-(unsigned)count:0;
+    skip=scroll<skip?skip-scroll:0;
+    p=(const unsigned char*)t;
+    while(skip--&&*p)p=chat_line(p,max,&end);
+    for(int i=0;i<count&&*p;i++){
+        const unsigned char*start=p;p=chat_line(p,max,&end);
+        char linebuf[PANEL_CHAT_REPLY+1];size_t n=(size_t)(end-start);
+        if(n>PANEL_CHAT_REPLY)n=PANEL_CHAT_REPLY;
+        memcpy(linebuf,start,n);linebuf[n]=0;text(s,x,y+i*20,linebuf,&small_font,fg,bg);
+    }
+}
+static void chat_tail(PanelSurface s,int x,int y,int max,const char*t,uint16_t fg,uint16_t bg){
+    const unsigned char*p=(const unsigned char*)t;
+    while(*p&&width(&small_font,(const char*)p)>max)(void)glyph_index(&p);
+    text(s,x,y,(const char*)p,&small_font,fg,bg);
+}
+static void chat_view(PanelSurface s,const PanelState*st){
+    int kb=st->chat_keyboard,busy=st->chat_phase==CHAT_BUSY;
+    int online=st->connected&&st->chat_capable;
+    const char*state=!online?"Hors connexion":busy?"Réponse en cours":st->chat_phase==CHAT_DONE?"Réponse terminée":
+        st->chat_phase==CHAT_FAILED?"Connexion interrompue":st->chat_phase==CHAT_STOPPED?"Réponse arrêtée":"Chat de démonstration";
+    rounded(s,20,69,760,kb?88:266,16,CARD);
+    text(s,34,75,"Conversation", &medium_font,TEXT,CARD);
+    text(s,765-width(&small_font,state),79,state,&small_font,online?TEAL:WARN,CARD);
+    if(kb){
+        if(st->chat_answer_len)chat_lines(s,35,111,724,2,st->chat_answer,0,TEXT,CARD);
+        else if(st->chat_question_len)chat_lines(s,35,111,724,2,st->chat_question,0,TEXT,CARD);
+        else text(s,35,119,"Écrivez votre message avec le clavier.",&small_font,DIM,CARD);
+    }else{
+        rounded(s,34,108,730,57,9,CARD2);
+        text(s,46,112,"Vous",&small_font,BLUE,CARD2);
+        if(st->chat_question_len)chat_lines(s,119,112,630,2,st->chat_question,0,TEXT,CARD2);
+        else text(s,119,124,"Votre question apparaîtra ici.",&small_font,DIM,CARD2);
+        disc(s,47,188,10,DARK);ring(s,47,188,7,2,TEAL,DARK);
+        text(s,64,178,"Eidolon",&medium_font,TEAL,CARD);
+        if(st->chat_answer_len)chat_lines(s,35,205,370,6,st->chat_answer,st->chat_scroll,TEXT,CARD);
+        else text(s,35,216,busy?"En attente de la réponse...":"Aucune réponse pour le moment.",&small_font,DIM,CARD);
+        rounded(s,416,178,55,34,8,CARD2);ct(s,416,185,55,"Haut",&small_font,DIM,CARD2);
+        rounded(s,416,217,55,34,8,CARD2);ct(s,416,224,55,"Bas",&small_font,DIM,CARD2);
+        rounded(s,483,174,281,149,12,CARD2);
+        text(s,497,181,"Visuel",&medium_font,TEXT,CARD2);
+        if(st->chat_visual){
+            const int v[]={st->chat_solar,st->chat_house};int max=v[0]>v[1]?v[0]:v[1];if(max<1)max=1;
+            const char*names[]={"Solaire","Maison"};const uint16_t colors[]={GOLD,BLUE};char n[24];
+            for(int i=0;i<2;i++){int yy=220+i*47;snprintf(n,sizeof n,"%d W",v[i]);
+                text(s,497,yy,names[i],&small_font,colors[i],CARD2);text(s,748-width(&small_font,n),yy,n,&small_font,TEXT,CARD2);
+                rounded(s,497,yy+22,251,8,4,EDGE);if(v[i])rounded(s,497,yy+22,251*v[i]/max,8,4,colors[i]);}
+        }else{text(s,497,230,"Aucun visuel joint",&small_font,DIM,CARD2);}
+
+    }
+    int y=kb?165:345;
+    rounded(s,20,y,524,45,11,CARD2);
+    if(st->chat_draft_len)chat_tail(s,33,y+12,496,st->chat_draft,TEXT,CARD2);
+    else text(s,33,y+12,busy?"Réponse en cours...":"Votre message",&small_font,DIM,CARD2);
+    rounded(s,550,y,104,45,10,CARD);
+    ct(s,550,y+12,104,kb?"Masquer":"Clavier",&small_font,TEAL,CARD);
+    int can=busy||(online&&st->chat_draft_len);
+    uint16_t send=can?TEAL:CARD2;
+    rounded(s,660,y,120,45,10,send);
+    ct(s,660,y+10,120,busy?"Arrêter":"Envoyer",&medium_font,can?BG:DIM,send);
+    if(kb){
+        for(int i=0;i<30;i++){
+            int x=20+(i%10)*77,ky=217+(i/10)*43;
+            rounded(s,x,ky,67,37,8,CARD2);ct(s,x,ky+7,67,chat_key(st->chat_layer,i),&medium_font,TEXT,CARD2);
+        }
+        const char*labels[]={ "Maj","123 / é","Espace","Effacer" };
+        const int xs[]={20,136,262,650},ws[]={110,120,382,130};
+        for(int i=0;i<4;i++){uint16_t bg=(i==0&&st->chat_layer==1)||(i==1&&st->chat_layer==2)?DARK:CARD2;
+            rounded(s,xs[i],346,ws[i],43,9,bg);ct(s,xs[i],356,ws[i],labels[i],&medium_font,i==3?WARN:TEAL,bg);}
+    }
+}
+
 int panel_draw(const PanelState*st,PanelSurface s){
     if(!st||!s.pixels||!valid_size(s.width,s.height)||s.stride<s.width||s.stride>8192)return -1;
     fill(s,0,0,s.width,s.height,BG);header(s,st);
@@ -397,6 +583,7 @@ int panel_draw(const PanelState*st,PanelSurface s){
         energy(s,st,fresh);
     }else if(st->page==PANEL_VOICE)voice(s,st);
     else if(st->page==PANEL_MEDIA)media(s);
+    else if(st->page==PANEL_CHAT)chat_view(s,st);
     else status(s,st);
     navigation(s,st);return 0;
 }

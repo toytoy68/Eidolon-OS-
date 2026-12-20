@@ -167,10 +167,62 @@ static void clock_ptt_isolation(void){
     f=clock_values(f,2026,2,29,0,0,0,60);
     assert(sat_client_accept(&c,6,&f)==-1&&!p.pressing&&!p.connected&&!c.voice_active);
 }
+static void chat_begin(PanelState*p,SatClient*c){
+    panel_init(p,1);p->chat_capable=1;sat_client_init(c,p);sat_client_start(c,0);
+    SatFrame r;assert(sat_client_next(c,0,&r)==1&&r.type==SAT_HELLO&&r.data[0]==7);
+    SatFrame f={.type=SAT_WELCOME,.seq=r.seq,.len=2,.data={7,1}};
+    assert(!sat_client_accept(c,1,&f));fill(p,c,2);p->page=PANEL_CHAT;
+    /* 47 ASCII bytes then a two-byte scalar; first 48-byte boundary would split it. */
+    char prompt[52];memset(prompt,'a',47);memcpy(prompt+47,"é",3);
+    assert(!panel_chat_edit(p,prompt)&&!panel_chat_submit(p));
+    assert(sat_client_next(c,10,&r)==1&&r.type==SAT_CHAT_BEGIN);
+    f=(SatFrame){.type=SAT_CHAT_ACK,.seq=r.seq};assert(!sat_client_accept(c,11,&f));
+    assert(sat_client_next(c,12,&r)==1&&r.type==SAT_CHAT_WRITE&&r.len==47);
+    f.seq=r.seq;assert(!sat_client_accept(c,13,&f));
+    assert(sat_client_next(c,14,&r)==1&&r.type==SAT_CHAT_WRITE&&r.len==2&&r.data[0]==0xc3);
+    f.seq=r.seq;assert(!sat_client_accept(c,15,&f));
+    assert(sat_client_next(c,16,&r)==1&&r.type==SAT_CHAT_SEND);
+    f.seq=r.seq;assert(!sat_client_accept(c,17,&f));
+}
+static void chat_cases(void){
+    PanelState p;SatClient c;SatFrame r;chat_begin(&p,&c);
+    assert(sat_client_next(&c,18,&r)==1&&r.type==SAT_CHAT_POLL);
+    SatFrame f={.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=1,.data={0}};
+    assert(!sat_client_accept(&c,19,&f)&&p.chat_answer_len==0);
+    assert(!sat_client_next(&c,20,&r));
+    assert(sat_client_next(&c,269,&r)==1&&r.type==SAT_CHAT_POLL);
+    f=(SatFrame){.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=3,.data={1,0xc3,0xa9}};
+    assert(!sat_client_accept(&c,270,&f)&&p.chat_answer_len==2&&!p.pressing);
+    assert(sat_client_next(&c,520,&r)==1&&r.type==SAT_CHAT_POLL);
+    f=(SatFrame){.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=10,.data={3,1,0,0,5,160,0,0,1,94}};
+    assert(!sat_client_accept(&c,521,&f)&&p.chat_visual&&p.chat_solar==1440&&p.chat_house==350);
+    assert(sat_client_next(&c,771,&r)==1&&r.type==SAT_CHAT_POLL);
+    f=(SatFrame){.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=1,.data={2}};
+    assert(!sat_client_accept(&c,772,&f)&&p.chat_phase==CHAT_DONE&&!c.chat_stage);
+    /* Malformed / wrong-sequence / unsolicited / oversized visual and UTF-8. */
+    for(int k=0;k<9;k++){
+        chat_begin(&p,&c);assert(sat_client_next(&c,18,&r)==1&&r.type==SAT_CHAT_POLL);
+        f=(SatFrame){.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=2,.data={1,'a'}};
+        switch(k){case 0:f.seq++;break;case 1:f.data[1]=0;break;case 2:f.data[1]=0xc3;break;
+        case 3:f.type=SAT_VOICE_ACK;break;case 4:f.data[0]=99;break;case 5:f.data[0]=0;break;
+        case 6:f.len=10;f.data[0]=3;f.data[1]=2;break;case 7:f.len=10;f.data[0]=3;f.data[1]=1;f.data[2]=255;break;case 8:f.len=1;f.data[0]=2;break;}
+        assert(sat_client_accept(&c,19,&f)==-1&&!p.connected&&!p.pressing&&p.chat_phase==CHAT_FAILED);
+    }
+    chat_begin(&p,&c);p.chat_cancel=1;
+    assert(sat_client_check(&c,18)==-1&&!p.connected&&p.chat_phase==CHAT_STOPPED);
+    sat_client_start(&c,20);assert(sat_client_next(&c,20,&r)==1&&r.type==SAT_HELLO);
+    assert(p.chat_phase==CHAT_STOPPED); /* no automatic resend */
+    chat_begin(&p,&c);assert(sat_client_check(&c,10+SAT_CHAT_LIMIT_MS)==-1);
+    /* Hard total response limit, validated before copying. */
+    chat_begin(&p,&c);uint8_t data[47];memset(data,'a',sizeof data);
+    for(int i=0;i<43;i++)assert(!panel_chat_append(&p,data,sizeof data));
+    assert(!panel_chat_append(&p,data,27)&&p.chat_answer_len==PANEL_CHAT_REPLY);
+    assert(panel_chat_append(&p,data,1)==-1);
+}
 static void retry(void){
     SatRetry r={0};const unsigned delays[]={1000,2000,4000,8000,16000,30000,30000};
     for(size_t i=0;i<sizeof delays/sizeof delays[0];i++){sat_retry_failed(&r,100);assert(r.next_ms==100+delays[i]);}
     sat_retry_healthy(&r);assert(!r.failures&&!r.next_ms);
     sat_retry_failed(&r,UINT64_MAX-1);assert(r.next_ms==UINT64_MAX);
 }
-int main(void){retry();wire();display();invalid_responses();voice();time_cases();clock_oracle();clock_ptt_isolation();puts("EDL1 core: wire, data, time, PTT, failure, reconnect OK");return 0;}
+int main(void){retry();wire();display();invalid_responses();voice();time_cases();clock_oracle();clock_ptt_isolation();chat_cases();puts("EDL1 core: wire, data, time, PTT, failure, reconnect OK");return 0;}
