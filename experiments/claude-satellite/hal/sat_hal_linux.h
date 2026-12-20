@@ -2,8 +2,11 @@
 #define SAT_HAL_LINUX_H
 #include <stddef.h>
 #include "sat_hal.h"
-/* Ouvre /dev/fbN, lit sa géométrie et la projette en mémoire. Retourne fd ou -1. */
-int sat_fbdev_open(const char *path, int rotation, SatFb *fb, size_t *map_len);
+/* Ouvre /dev/fbN, lit sa géométrie et la projette en mémoire (*map_base, *map_len
+ * pour munmap). Retourne fd ou -1. */
+int sat_fbdev_open(const char *path, int rotation, SatFb *fb, void **map_base, size_t *map_len);
+/* Libère la projection obtenue par sat_fbdev_open et ferme le descripteur. */
+void sat_fbdev_close(int fd, void *map_base, size_t map_len);
 /* Ouvre /dev/input/eventN en lecture seule non bloquante et remplit les plages
  * brutes de *c (MT puis ABS_X/Y ; absinfo 24 puis 20 octets). Retourne fd ou -1. */
 int sat_evdev_open(const char *path, SatCalib *c);

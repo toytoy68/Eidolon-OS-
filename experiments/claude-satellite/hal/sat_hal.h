@@ -59,11 +59,16 @@ typedef struct {
     int dropped;                               /* SYN_DROPPED reçu, attendre SYN_REPORT */
     /* état émis */
     int down, cancelled, last_x, last_y;
+    int need_up;                               /* CANCEL émis : un UP confirmera « tous levés » */
 } SatInput;
 
 int sat_input_init(SatInput *in, const SatCalib *c);
 /* Consomme un événement evdev. Retourne 1 et remplit *out si un geste est
- * émis (uniquement sur SYN_REPORT ou SYN_DROPPED), 0 sinon. */
+ * émis (uniquement sur SYN_REPORT ou SYN_DROPPED), 0 sinon.
+ * Contrat (moteur GPT, daae6ed) : un DOWN par geste physique, des MOVE, puis
+ * un UP quand TOUS les contacts sont levés. Après un CANCEL (second doigt,
+ * SYN_DROPPED, reset), aucun DOWN n'est émis avant un UP confirmant que tout
+ * est levé. */
 int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, uint64_t now_ms, SatEvent *out);
 /* À appeler si le périphérique disparaît ou si l'écran se met en veille. */
 int sat_input_reset(SatInput *in, uint64_t now_ms, SatEvent *out);

@@ -51,8 +51,9 @@ static void test_second_finger(void) {
                {EV_ABS, ABS_MT_SLOT, 1}, {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S},   /* tout levé */
                {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, 3}, {EV_ABS, ABS_MT_POSITION_X, 200}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
-    CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_DOWN,
-          "second doigt : CANCEL, rien jusqu'au relâchement complet, puis nouveau DOWN");
+    CHECK(ngot == 4 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_UP &&
+          got[3].type == SAT_EV_DOWN,
+          "second doigt : CANCEL, rien tant qu'un doigt reste, UP « tous levés », puis nouveau DOWN");
 }
 static void test_dropped(void) {
     SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
@@ -60,7 +61,20 @@ static void test_dropped(void) {
                {EV_SYN, SYN_DROPPED, 0}, {EV_ABS, ABS_MT_POSITION_X, 3000}, {S},  /* jeté */
                {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
-    CHECK(ngot == 2 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL, "SYN_DROPPED : CANCEL, trame suivante jetée, pas d'UP fantôme");
+    CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_UP,
+          "SYN_DROPPED : CANCEL, trame suivante jetée, UP seulement quand plus aucun contact");
+}
+static void test_dropped_still_touching(void) {
+    SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 1}, {EV_ABS, ABS_MT_POSITION_X, 100}, {EV_ABS, ABS_MT_POSITION_Y, 100}, {S},
+               {EV_SYN, SYN_DROPPED, 0}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, 1}, {EV_ABS, ABS_MT_POSITION_X, 900}, {EV_ABS, ABS_MT_POSITION_Y, 900}, {S}, /* toujours posé */
+               {EV_ABS, ABS_MT_POSITION_X, 1900}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, 2}, {EV_ABS, ABS_MT_POSITION_X, 50}, {EV_ABS, ABS_MT_POSITION_Y, 50}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 4 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_UP &&
+          got[3].type == SAT_EV_DOWN, "SYN_DROPPED doigt maintenu : ni DOWN ni MOVE avant relâchement, puis UP et nouveau DOWN");
 }
 static void test_single_touch_resistive(void) {
     SatInput in; SatCalib c = calib(); c.pressure_min = 50; sat_input_init(&in, &c); ngot = 0;
@@ -77,8 +91,8 @@ static void test_mt_a(void) {
                {EV_ABS, ABS_MT_TOUCH_MAJOR, 5}, {EV_ABS, ABS_MT_POSITION_X, 4000}, {EV_ABS, ABS_MT_POSITION_Y, 10}, {EV_SYN, SYN_MT_REPORT, 0}, {S},
                {EV_SYN, SYN_MT_REPORT, 0}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
-    CHECK(ngot == 2 && got[0].type == SAT_EV_DOWN && got[0].x == 0 && got[0].y == 479 && got[1].type == SAT_EV_CANCEL,
-          "MT A : premier contact retenu, second contact = CANCEL");
+    CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[0].x == 0 && got[0].y == 479 && got[1].type == SAT_EV_CANCEL &&
+          got[2].type == SAT_EV_UP, "MT A : premier contact retenu, second contact = CANCEL, puis UP au relâchement");
 }
 static void test_calibration(void) {
     SatInput in; SatCalib c = {100, 900, 50, 950, 1, 1, 0, 800, 480, 0, 0}; sat_input_init(&in, &c); ngot = 0;
@@ -94,6 +108,9 @@ static void test_reset(void) {
     Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 1}, {EV_ABS, ABS_MT_POSITION_X, 1}, {EV_ABS, ABS_MT_POSITION_Y, 1}, {S} };
     run(&in, e, 4); SatEvent o;
     CHECK(sat_input_reset(&in, 9, &o) == 1 && o.type == SAT_EV_CANCEL, "reset (veille, périphérique perdu) : CANCEL");
+    Ev up[] = { {S} };
+    ngot = 0; run(&in, up, 1);
+    CHECK(ngot == 1 && got[0].type == SAT_EV_UP, "après reset : UP à la première trame sans contact");
     CHECK(sat_input_reset(&in, 10, &o) == 0, "reset sans contact : rien");
 }
 static void test_evdev_pipe(void) {
@@ -116,8 +133,8 @@ static void test_evdev_pipe(void) {
           "evdev via descripteur : DOWN/UP");
     close(p[0]);
     CHECK(sat_evdev_open("/tmp/pas-un-evdev", &c) == -1, "chemin hors /dev/input refusé");
-    SatFb fb; size_t len;
-    CHECK(sat_fbdev_open("/tmp/pas-un-fb", 0, &fb, &len) == -1, "chemin hors /dev/fb refusé");
+    SatFb fb; size_t len; void *base;
+    CHECK(sat_fbdev_open("/tmp/pas-un-fb", 0, &fb, &base, &len) == -1, "chemin hors /dev/fb refusé");
 }
 
 /* ---------- écran ---------- */
@@ -185,7 +202,7 @@ static void test_fb_clip_and_invalid(void) {
 }
 
 int main(void) {
-    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_single_touch_resistive();
+    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_single_touch_resistive();
     test_mt_a(); test_calibration(); test_reset(); test_evdev_pipe();
     test_fb_565_fast(); test_fb_8888(); test_fb_rotation(); test_fb_clip_and_invalid();
     printf("RÉSUMÉ hal : %d vérifications, %d échec(s)\n", total, fails);

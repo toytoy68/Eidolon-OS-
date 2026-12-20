@@ -67,18 +67,21 @@ int sat_fb_blit(const SatFb *fb, const uint16_t *src, int src_w, int src_h, int 
             memcpy(fb->mem + (long)(r.y + j) * fb->line_length + (long)r.x * 2, s, (size_t)r.w * 2);
             continue;
         }
-        for (int i = 0; i < r.w; i++) {
-            int lx = r.x + i, ly = r.y + j, px, py;      /* logique → physique */
-            switch (fb->rotation) {
-            case 90:  px = fb->xres - 1 - ly; py = lx; break;
-            case 180: px = fb->xres - 1 - lx; py = fb->yres - 1 - ly; break;
-            case 270: px = ly; py = fb->yres - 1 - lx; break;
-            default:  px = lx; py = ly; break;
-            }
-            uint32_t v = convert(fb, s[i]);
-            uint8_t *d = fb->mem + (long)py * fb->line_length + (long)px * bytes;
-            if (bytes == 2) { uint16_t v16 = (uint16_t)v; memcpy(d, &v16, 2); }
-            else memcpy(d, &v, 4);
+        /* position physique du pixel logique (r.x, r.y + j) et pas en octets entre
+         * deux pixels logiques consécutifs de la ligne */
+        int lx = r.x, ly = r.y + j, px, py;
+        long step;
+        switch (fb->rotation) {
+        case 90:  px = fb->xres - 1 - ly; py = lx; step = fb->line_length; break;
+        case 180: px = fb->xres - 1 - lx; py = fb->yres - 1 - ly; step = -bytes; break;
+        case 270: px = ly; py = fb->yres - 1 - lx; step = -(long)fb->line_length; break;
+        default:  px = lx; py = ly; step = bytes; break;
+        }
+        long off = (long)py * fb->line_length + (long)px * bytes;   /* décalage, jamais hors tampon à l'écriture */
+        if (bytes == 4) {
+            for (int i = 0; i < r.w; i++, off += step) { uint32_t v = convert(fb, s[i]); memcpy(fb->mem + off, &v, 4); }
+        } else {
+            for (int i = 0; i < r.w; i++, off += step) { uint16_t v = (uint16_t)convert(fb, s[i]); memcpy(fb->mem + off, &v, 2); }
         }
     }
     return 0;
@@ -123,10 +126,12 @@ static int emit(SatInput *in, SatEvType t, int x, int y, uint64_t now, SatEvent 
 }
 
 int sat_input_reset(SatInput *in, uint64_t now, SatEvent *out) {
-    int was = in->down && !in->cancelled;
+    int was = (in->down && !in->cancelled) || in->need_up;
     SatCalib c = in->c;
     memset(in, 0, sizeof *in);
     in->c = c;
+    /* état physique inconnu : le prochain UP n'est émis qu'après une trame sans contact */
+    in->need_up = was;
     if (was) return emit(in, SAT_EV_CANCEL, 0, 0, now, out);
     return 0;
 }
@@ -146,12 +151,16 @@ static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
     if (touching && !in->have_pos) touching = 0;   /* pas de position connue : ignorer */
 
     if (multi) {                                     /* second doigt : annulation du geste */
-        if (in->down && !in->cancelled) { in->cancelled = 1; return emit(in, SAT_EV_CANCEL, in->last_x, in->last_y, now, out); }
+        int was = in->down && !in->cancelled;
         in->cancelled = 1;
+        if (was) { in->need_up = 1; return emit(in, SAT_EV_CANCEL, in->last_x, in->last_y, now, out); }
         return 0;
     }
-    if (in->cancelled) {                             /* attendre que tout soit relâché */
-        if (!touching && !in->other_slots) { in->cancelled = 0; in->down = 0; }
+    if (in->cancelled || in->need_up) {              /* attendre que tout soit relâché */
+        if (!touching && !in->other_slots) {
+            in->cancelled = 0; in->down = 0;
+            if (in->need_up) { in->need_up = 0; return emit(in, SAT_EV_UP, in->last_x, in->last_y, now, out); }
+        }
         return 0;
     }
     int x = 0, y = 0;
@@ -176,13 +185,11 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
         if (code == SYN_REPORT_) return frame_end(in, now, out);
         if (code == SYN_MT_REPORT_) { in->mt_a_seen = 1; if (in->mt_a_count) in->mt_a_frame++; in->mt_a_count = 0; return 0; }
         if (code == SYN_DROPPED_) {        /* état incohérent : annuler et resynchroniser */
-            int was = in->down && !in->cancelled;
-            SatCalib c = in->c;
-            memset(in, 0, sizeof *in);
-            in->c = c;
+            int r = sat_input_reset(in, now, out);
             in->dropped = 1;
-            if (was) return emit(in, SAT_EV_CANCEL, 0, 0, now, out);
-            return 0;
+            /* contacts encore posés inconnus : bloquer jusqu'à une trame sans contact */
+            in->cancelled = 1;
+            return r;
         }
         return 0;
     }

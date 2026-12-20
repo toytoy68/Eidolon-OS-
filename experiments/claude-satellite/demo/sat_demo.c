@@ -1,0 +1,216 @@
+/* sat_demo.c — démonstrateur natif Eidolon Satellite (Claude, 20/12/2026).
+ *
+ * Assemble le moteur d'interface de GPT (experiments/gpt-satellite/ui, PR #4)
+ * et les adaptateurs sat_hal (PR #3) en un seul binaire statique destiné à
+ * l'image de démarrage en RAM. Aucun réseau, aucune écriture de fichier, aucun
+ * périphérique de capture ou bloc : il écrit uniquement dans le framebuffer.
+ *
+ * Mode appareil :
+ *   sat-demo --fb /dev/fb0 --input /dev/input/eventN [--rotation 0|90|180|270]
+ *            [--swap-xy] [--invert-x] [--invert-y] [--pressure-min P]
+ *            [--clock "AAAA-MM-JJ HH:MM:SS"] [--demo-data] [--seconds S]
+ * Mode simulation (hôte ou QEMU, aucun /dev) :
+ *   sat-demo --sim-fb LxH:BPP:ROT --events FICHIER --out IMAGE.ppm [mêmes options]
+ *     FICHIER = suite brute de struct input_event, rejouée à 20 ms d'écart.
+ *
+ * Statistiques sur stderr (toutes les 50 images et à la fin) : temps moyen et
+ * maximal de rendu et de copie, en ms. C'est l'outil de mesure prévu sur
+ * appareil ; les valeurs sous QEMU ne valent rien.
+ */
+#define _GNU_SOURCE
+#include "panel.h"
+#include "sat_hal.h"
+#include "sat_hal_linux.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <linux/input.h>
+
+static volatile sig_atomic_t stop;
+static void on_sig(int s) { (void)s; stop = 1; }
+
+static uint64_t mono_ms(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+static uint64_t mono_us(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+static int usage(void) {
+    fprintf(stderr, "usage : sat-demo --fb /dev/fbN --input /dev/input/eventN [options]\n"
+                    "        sat-demo --sim-fb LxH:BPP:ROT --events F --out F.ppm [options]\n");
+    return 2;
+}
+static PanelPointerEvent map(SatEvType t) {
+    return t == SAT_EV_DOWN ? PANEL_DOWN : t == SAT_EV_MOVE ? PANEL_MOVE : t == SAT_EV_UP ? PANEL_UP : PANEL_CANCEL;
+}
+
+typedef struct { uint64_t n, draw_us, blit_us, draw_max, blit_max; } Stats;
+static void stats_print(const Stats *s, const char *when) {
+    if (!s->n) return;
+    fprintf(stderr, "[sat-demo] %s : %llu images, rendu moyen %.2f ms (max %.2f), copie moyenne %.2f ms (max %.2f)\n",
+            when, (unsigned long long)s->n, s->draw_us / 1000.0 / s->n, s->draw_max / 1000.0,
+            s->blit_us / 1000.0 / s->n, s->blit_max / 1000.0);
+}
+
+int main(int argc, char **argv) {
+    const char *fb_path = NULL, *in_path = NULL, *sim = NULL, *events = NULL, *out = NULL, *clk = NULL;
+    int rotation = 0, demo = 0, seconds = 0;
+    SatCalib cal; memset(&cal, 0, sizeof cal); cal.move_threshold = 2;
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+        if (!strcmp(a, "--fb") && v) fb_path = argv[++i];
+        else if (!strcmp(a, "--input") && v) in_path = argv[++i];
+        else if (!strcmp(a, "--sim-fb") && v) sim = argv[++i];
+        else if (!strcmp(a, "--events") && v) events = argv[++i];
+        else if (!strcmp(a, "--out") && v) out = argv[++i];
+        else if (!strcmp(a, "--rotation") && v) rotation = atoi(argv[++i]);
+        else if (!strcmp(a, "--clock") && v) clk = argv[++i];
+        else if (!strcmp(a, "--seconds") && v) seconds = atoi(argv[++i]);
+        else if (!strcmp(a, "--pressure-min") && v) cal.pressure_min = atoi(argv[++i]);
+        else if (!strcmp(a, "--swap-xy")) cal.swap_xy = 1;
+        else if (!strcmp(a, "--invert-x")) cal.invert_x = 1;
+        else if (!strcmp(a, "--invert-y")) cal.invert_y = 1;
+        else if (!strcmp(a, "--demo-data")) demo = 1;
+        else return usage();
+    }
+    int simulate = sim != NULL;
+    if (simulate ? !(events && out) || fb_path || in_path : !(fb_path && in_path)) return usage();
+
+    /* ---------- écran ---------- */
+    SatFb fb; size_t map_len = 0; void *map_base = NULL; int fbfd = -1; uint8_t *simmem = NULL;
+    if (simulate) {
+        int w, h, bpp;
+        if (sscanf(sim, "%dx%d:%d:%d", &w, &h, &bpp, &rotation) != 4) return usage();
+        memset(&fb, 0, sizeof fb);
+        fb.xres = w; fb.yres = h; fb.bpp = bpp; fb.rotation = rotation; fb.line_length = w * bpp / 8;
+        if (bpp == 16) { fb.r_off = 11; fb.r_len = 5; fb.g_off = 5; fb.g_len = 6; fb.b_off = 0; fb.b_len = 5; }
+        else { fb.r_off = 16; fb.r_len = 8; fb.g_off = 8; fb.g_len = 8; fb.b_off = 0; fb.b_len = 8; }
+        if (w < 16 || h < 16 || w > 4096 || h > 4096) return usage();
+        simmem = calloc((size_t)fb.line_length, (size_t)h);
+        if (!simmem) return 1;
+        fb.mem = simmem;
+        if (sat_fb_validate(&fb)) { fprintf(stderr, "framebuffer simulé invalide\n"); return 3; }
+    } else {
+        fbfd = sat_fbdev_open(fb_path, rotation, &fb, &map_base, &map_len);
+        if (fbfd < 0) { fprintf(stderr, "framebuffer %s : %s\n", fb_path, strerror(errno)); return 3; }
+    }
+    int lw, lh; sat_fb_logical_size(&fb, &lw, &lh);
+    fprintf(stderr, "[sat-demo] framebuffer %dx%d %d bpp pas %d octets, rotation %d → surface logique %dx%d\n",
+            fb.xres, fb.yres, fb.bpp, fb.line_length, fb.rotation, lw, lh);
+    if (!((lw == 800 && lh == 480) || (lw == 1280 && lh == 800))) {
+        /* contrat GPT : seules ces tailles sont prises en charge, ne rien supposer d'autre */
+        fprintf(stderr, "surface logique %dx%d non prise en charge par le moteur (800x480, 1280x800)\n", lw, lh);
+        return 3;
+    }
+    uint16_t *buf = calloc((size_t)lw * lh, sizeof *buf);
+    if (!buf) return 1;
+
+    /* ---------- tactile ---------- */
+    int evfd;
+    if (simulate) {
+        evfd = open(events, O_RDONLY | O_CLOEXEC);
+        if (evfd < 0) { fprintf(stderr, "événements %s : %s\n", events, strerror(errno)); return 3; }
+        cal.min_x = 0; cal.max_x = 4095; cal.min_y = 0; cal.max_y = 4095;
+    } else {
+        evfd = sat_evdev_open(in_path, &cal);
+        if (evfd < 0) { fprintf(stderr, "tactile %s : %s\n", in_path, strerror(errno)); return 3; }
+    }
+    cal.screen_w = lw; cal.screen_h = lh;
+    SatInput in;
+    if (sat_input_init(&in, &cal)) { fprintf(stderr, "calibration invalide\n"); return 3; }
+    fprintf(stderr, "[sat-demo] tactile plages x %d..%d y %d..%d%s%s%s\n", cal.min_x, cal.max_x, cal.min_y, cal.max_y,
+            cal.swap_xy ? " swap" : "", cal.invert_x ? " inv-x" : "", cal.invert_y ? " inv-y" : "");
+
+    /* ---------- état de l'interface ---------- */
+    uint64_t t0 = simulate ? 1000 : mono_ms(), now = t0;
+    PanelState st; panel_init(&st, 1); panel_tick(&st, now);
+    if (demo) {   /* données SYNTHÉTIQUES, affichées comme telles par le moteur */
+        panel_connect(&st, 1);
+        panel_snapshot(&st, 1440, 350, 68, 0);
+        panel_room_snapshot(&st, ROOM_SALON, 215, 45);
+    }
+    if (clk) {
+        PanelClock c;
+        if (sscanf(clk, "%d-%d-%d %d:%d:%d", &c.year, &c.month, &c.day, &c.hour, &c.minute, &c.second) != 6 ||
+            panel_set_clock(&st, c)) { fprintf(stderr, "horloge invalide\n"); return 2; }
+    }
+
+    signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
+    Stats stx = {0};
+    uint64_t last_draw = 0;
+    int dirty = 1, eof = 0;
+    while (!stop) {
+        SatEvent ev[16]; int n;
+        if (simulate) {
+            /* rejoue au plus 4 événements bruts par pas de 20 ms */
+            n = 0;
+            struct input_event raw[4];
+            ssize_t r = read(evfd, raw, sizeof raw);
+            if (r < 0) { fprintf(stderr, "lecture événements : %s\n", strerror(errno)); return 1; }
+            if (r % (ssize_t)sizeof raw[0]) { fprintf(stderr, "fichier d'événements tronqué\n"); return 1; }
+            if (r == 0) eof = 1;
+            for (int i = 0; i < (int)(r / (ssize_t)sizeof raw[0]); i++)
+                if (sat_input_feed(&in, raw[i].type, raw[i].code, raw[i].value, now, &ev[n])) n++;
+            now += 20;
+        } else {
+            struct pollfd p = { evfd, POLLIN, 0 };
+            int pr = poll(&p, 1, 100);
+            now = mono_ms();
+            if (pr < 0 && errno != EINTR) break;
+            n = 0;
+            if (pr > 0) {
+                n = sat_evdev_read(evfd, &in, now, ev, 16);
+                if (n < 0) {   /* périphérique perdu : CANCEL, puis arrêt propre */
+                    SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
+                    fprintf(stderr, "tactile perdu : %s\n", strerror(errno)); break;
+                }
+            }
+            if (seconds > 0 && now - t0 >= (uint64_t)seconds * 1000u) break;
+        }
+        for (int i = 0; i < n; i++) { panel_pointer(&st, lw, lh, ev[i].x, ev[i].y, map(ev[i].type), now); dirty = 1; }
+        panel_tick(&st, now);
+        if (dirty || now - last_draw >= 166) {      /* ≈ 6 Hz pour les animations */
+            uint64_t a = mono_us();
+            if (panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) { fprintf(stderr, "rendu refusé\n"); return 1; }
+            uint64_t b = mono_us();
+            sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
+            uint64_t c = mono_us();
+            stx.n++; stx.draw_us += b - a; stx.blit_us += c - b;
+            if (b - a > stx.draw_max) stx.draw_max = b - a;
+            if (c - b > stx.blit_max) stx.blit_max = c - b;
+            if (stx.n % 50 == 0) stats_print(&stx, "intermédiaire");
+            last_draw = now; dirty = 0;
+        }
+        if (simulate && eof) break;
+    }
+    stats_print(&stx, "fin");
+    fprintf(stderr, "[sat-demo] page finale %d\n", (int)st.page);
+
+    if (simulate) {   /* image du framebuffer simulé, tel qu'il serait affiché */
+        FILE *f = fopen(out, "wb");
+        if (!f) { fprintf(stderr, "%s : %s\n", out, strerror(errno)); return 1; }
+        fprintf(f, "P6\n%d %d\n255\n", fb.xres, fb.yres);
+        for (int y = 0; y < fb.yres; y++) for (int x = 0; x < fb.xres; x++) {
+            unsigned char p[3]; const uint8_t *s = fb.mem + (size_t)y * fb.line_length + (size_t)x * (fb.bpp / 8);
+            if (fb.bpp == 16) { uint16_t v; memcpy(&v, s, 2);
+                p[0] = (unsigned char)(((v >> 11) & 31) * 255 / 31); p[1] = (unsigned char)(((v >> 5) & 63) * 255 / 63);
+                p[2] = (unsigned char)((v & 31) * 255 / 31); }
+            else { uint32_t v; memcpy(&v, s, 4); p[0] = (unsigned char)(v >> 16); p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)v; }
+            fwrite(p, 1, 3, f);
+        }
+        fclose(f);
+        free(simmem);
+    } else {
+        sat_fbdev_close(fbfd, map_base, map_len);
+    }
+    close(evfd); free(buf);
+    return 0;
+}

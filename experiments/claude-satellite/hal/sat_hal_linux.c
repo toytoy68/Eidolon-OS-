@@ -13,7 +13,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 
-int sat_fbdev_open(const char *path, int rotation, SatFb *fb, size_t *map_len) {
+int sat_fbdev_open(const char *path, int rotation, SatFb *fb, void **map_base, size_t *map_len) {
     struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
     if (strncmp(path, "/dev/fb", 7) != 0) { errno = EINVAL; return -1; }
     int fd = open(path, O_RDWR | O_CLOEXEC);
@@ -32,9 +32,14 @@ int sat_fbdev_open(const char *path, int rotation, SatFb *fb, size_t *map_len) {
     fb->r_off = (int)v.red.offset;   fb->r_len = (int)v.red.length;
     fb->g_off = (int)v.green.offset; fb->g_len = (int)v.green.length;
     fb->b_off = (int)v.blue.offset;  fb->b_len = (int)v.blue.length;
-    *map_len = f.smem_len;
+    *map_base = m; *map_len = f.smem_len;
     if (sat_fb_validate(fb)) { munmap(m, f.smem_len); close(fd); errno = ENOTSUP; return -1; }
     return fd;
+}
+
+void sat_fbdev_close(int fd, void *map_base, size_t map_len) {
+    if (map_base) munmap(map_base, map_len);
+    if (fd >= 0) close(fd);
 }
 
 /* input_absinfo : 24 octets depuis 2.6.31 (champ resolution), 20 avant. */

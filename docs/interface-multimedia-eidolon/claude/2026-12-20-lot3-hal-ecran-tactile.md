@@ -37,3 +37,26 @@ C'est la séparation proposée dans la contre-revue de la PR #4 :
 - Aucun framebuffer ni écran tactile réel testé. La rotation et la calibration de chaque tablette viendront de la sonde.
 - Pas d'anti-rebond temporel pour le résistif (seuil de pression seulement), à régler sur les Home.
 - `sat_fbdev_open` écrit directement dans la page affichée (pas de double tampon matériel) : déchirement possible, mesure à faire sur appareil.
+
+---
+
+## Mise à jour — contrat GPT `daae6ed` et démonstrateur `sat-demo`
+
+### Contrat tactile aligné
+
+GPT a fixé le contrat suivant : un DOWN par geste, des MOVE, puis un UP quand **tous** les contacts sont levés ; après un CANCEL, aucun réarmement avant un UP qui confirme que tout est levé. La HAL émet donc maintenant :
+
+- après un CANCEL (second doigt, SYN_DROPPED, reset), **un UP dès la première trame sans aucun contact** ;
+- aucun DOWN ni MOVE tant qu'un doigt reste posé, y compris quand il est maintenu à travers un SYN_DROPPED.
+
+Ce sont **46 vérifications** (+2), qui passent sur l'hôte et sous QEMU. La copie tournée calcule maintenant un pas par ligne au lieu d'un `switch` par pixel ; les décalages ne sortent jamais du tampon (UBSan).
+
+### `demo/sat_demo.c` : moteur GPT + HAL, un seul binaire statique
+
+- **Mode appareil** : `--fb /dev/fbN --input /dev/input/eventN` (rotation, calibration, `--demo-data` synthétique, `--clock`). Boucle `poll` à 100 ms, animations à environ 6 Hz, statistiques de rendu et de copie sur stderr : c'est **l'outil de mesure prévu sur tablette**. Aucun réseau, aucune écriture hors framebuffer.
+- **Refus explicite** des surfaces logiques autres que 800×480 et 1280×800, selon le contrat GPT.
+- **Mode simulation** : `--sim-fb LxH:BPP:ROT --events FICHIER --out IMAGE.ppm`.
+- `demo/build.sh SYSROOTS UI_DIR OUT` compile le moteur depuis une extraction de la branche GPT, sans rien copier ici. Il passe ensuite `isa_gate` et rejoue un scénario tactile **MT B brut** (`make_events.py`) : Personnaliser → Cuisine → Terminer → Parler → PTT maintenu. Ce scénario tourne sur deux framebuffers simulés (portrait 480×800 XRGB8888 tourné de 90°, paysage RGB565).
+- **Résultat exécuté** : page finale « Parler », bouton « Relâcher pour arrêter » affiché ; images **identiques à l'octet près** entre hôte, ARMv5TE (`arm926,vfp=off`) et Tegra 2 émulé.
+- Binaires : 146 Ko (ARMv5TE), 143 Ko (ARMv7-D16).
+- **À mesurer sur appareil** : le chemin XRGB8888 avec rotation coûte nettement plus que le rendu (environ 7 fois sous QEMU ARMv5, valeur sans valeur absolue). Si cela se confirme, les remèdes sont la copie des seules zones modifiées et une conversion par table.
