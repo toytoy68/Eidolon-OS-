@@ -21,3 +21,7 @@ echo " selon HWCAP, et marque l'ELF Tag_Advanced_SIMD_arch: NEONv1. Pour Tegra 2
 echo " libc construite pour vfpv3-d16 (musl) et refuser tout ELF marqué NEON en CI.)"
 echo "== QEMU arm926 (ARMv5TEJ)"; qemu-arm -cpu arm926 ./fbbench-armv5te 5
 echo "== QEMU cortex-a9 (ARMv7, émulé AVEC NEON : ne prouve que l'exécution)"; qemu-arm -cpu cortex-a9 ./fbbench-armv7-noneon 5
+echo "== QEMU Tegra 2 émulé (cortex-a9,vfp-d32=off,neon=off) — ajouté après revue GPT"
+qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off ./fbbench-armv7-noneon 5
+echo "(La glibc s'exécute ici : l'ifunc choisit la variante non NEON. Le tag ELF NEON reste"
+echo " un motif de rejet dans le profil strict ; voir ../neon-gate/ pour la barrière CI.)"

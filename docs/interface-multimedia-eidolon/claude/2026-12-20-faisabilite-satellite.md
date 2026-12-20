@@ -29,7 +29,7 @@ Conventions : **F** = fait sourcé, **H** = hypothèse, **R** = recommandation.
 - **Non vérifié** : je n'ai pas pu lire le `deviceinfo` ni l'APKBUILD actuels. **Je ne peux donc pas confirmer** que p4wifi utilise aujourd'hui `linux-postmarketos-grate` plutôt qu'un noyau dédié, ni la résolution 1280×720 citée par GPT. Je n'ai pas non plus trouvé de DTS p4wifi dans le noyau mainline ; l'absence n'est pas prouvée.
 - **F** Inventaire matériel selon le wiki de Decatf (2018). Pilote mainline :
   - **existant** pour le tactile MXT1386, la jauge MAX17042, le PMIC TPS6586X, la sonde de température NCT1008, le capteur de lumière et le Wi-Fi/BT BCM4330 (avec réserves) ;
-  - **partiel** pour l'audio WM8994 : la sortie marche, l'entrée micro non ;
+  - **partiel** pour l'audio WM8994 : la sortie marche, l'entrée micro non (état 2018 ; **corrigé en §9.1** : entrée annoncée fonctionnelle en 2019) ;
   - **absent** pour les deux caméras, le pont d'affichage CMC623, le chargeur, le gyroscope, l'accéléromètre, la boussole, le vibreur et la prise jack.
 - **F** Affichage : dalle LTN101AL03-801 derrière un CMC623. Il en existe deux variantes à fréquence pixel différente (LSI 68,9 MHz, Fujitsu 76 MHz). Toucher la PLL d'affichage provoque un défilement de l'image.
 - **F** **eMMC** : les puces MAG4FA et SEM16G sont concernées par le quirk `MMC_QUIRK_SEC_ERASE_TRIM_BROKEN` (le « brick bug » eMMC Samsung) et utilisent une table de partitions non standard. L'auteur du wiki doute de la réalité du bug.
@@ -43,7 +43,7 @@ Conventions : **F** = fait sourcé, **H** = hypothèse, **R** = recommandation.
 3. **Heimdall** : à ma connaissance, Heimdall ne sait pas *lire* une partition, seulement écrire et lire la PIT (`print-pit`). **H à vérifier.** La sauvegarde doit donc se faire avant tout flash, depuis Android (root + `dd`), ou s'appuyer sur un firmware d'origine dont l'empreinte est vérifiée.
 4. **Mode APX/nvflash** (récupération de dernier recours du Tegra) : il exige la clé SBK propre à l'appareil. Je n'ai pas de source fiable sur sa disponibilité pour le P7510. **H** : ne pas compter dessus.
 5. **Pont CMC623** : sans pilote mainline, l'affichage dépend des correctifs hors arbre. C'est le point de rupture le plus probable lors d'une mise à jour du noyau.
-6. **Micro non fonctionnel** sur noyau récent (selon l'état 2018) : le profil **Voice** n'est pas acquis sur cette cible.
+6. **Micro** : non fonctionnel en 2018, **annoncé fonctionnel en mars 2019** (MR pmaports !254, configuration ALSA UCM écrite à la main, noyau 5.0). À requalifier sur le noyau retenu ; le profil **Voice** n'est pas acquis tant que ce n'est pas mesuré.
 
 ### 1.3 Recommandation de voie de boot (R)
 
@@ -56,6 +56,8 @@ Conventions : **F** = fait sourcé, **H** = hypothèse, **R** = recommandation.
 **Décision toytoy (20/12/2026, échange avec Claude)** : stratégie retenue pour les essais — recovery seule d'abord ; *une fois la version validée*, écriture à la place de `LNX`. Le flash reste soumis à son autorisation au moment de l'opération.
 
 **Points à préparer pour la bascule vers `LNX` (R)** : (a) sauvegarder le `LNX` d'origine avec empreinte avant écriture ; (b) Android ne démarrera plus par défaut — option : placer le noyau Android d'origine dans `SOS` pour le garder accessible par la combinaison recovery (à tester) ; (c) un stockage persistant (configuration, journaux, identité de l'appareil) exigera une partition de données, donc une décision explicite sur `UDA` (effacement des données Android) ; (d) même règle `nodiscard`.
+
+Checklist formelle et critères no-go : **§9.2**.
 
 Condition : la taille de `SOS` doit accueillir noyau + initramfs (à lire dans la PIT). Si elle est trop petite, on passe en phase 2 (rootfs sur partition dédiée) seulement après sauvegarde vérifiée. **Test falsifiable** : `heimdall print-pit` (lecture seule) donne la taille de `SOS` ; un noyau minimal + initramfs ≤ cette taille démarre et affiche une mire.
 
@@ -120,7 +122,7 @@ Autre piège : un *Archos 70b* (sans « IT ») sous Android 2.1 existe aussi et 
 | Sources noyau | Oui (pmOS, Decatf, grate) | Oui (GPL 2.6.29) | Non trouvées | Non trouvées |
 | Noyau maintenu possible | Oui (grate 6.x, non vérifié pour p4wifi) | H plausible (OMAP3 mainline) | Non | Non |
 | RAM | 1 Go | 256 Mo | 256 Mo ? | 128 Mo |
-| Micro utilisable | Non confirmé (WM8994 en entrée KO en 2018) | Oui en Android, à qualifier | À vérifier | Non documenté |
+| Micro utilisable | Rapporté fonctionnel en 2019 (UCM), à requalifier | Oui en Android, à qualifier | À vérifier | Non documenté |
 | Démarrage externe | Non (pas de microSD) | microSD présente (usage boot à vérifier) | microSD | microSD |
 | **Verdict** | **GO prototype**, recovery seule, appareil sacrifiable | **GO** si SDE + empreinte trouvées ; sinon Display Android | **Display / pièces** | **Pièces / test frugalité userspace** |
 
@@ -165,7 +167,7 @@ Commande : `experiments/claude-satellite/isa-check/run.sh` (Ubuntu 24.04, gcc 13
 
 - Le code applicatif compilé avec `-march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard` ne contient **aucune** instruction NEON (vérifié dans l'objet).
 - **Mais** le binaire statique final porte `Tag_Advanced_SIMD_arch: NEONv1` : la glibc armhf d'Ubuntu apporte `__memcpy_neon` et `__memchr_neon`, sélectionnés à l'exécution par ifunc selon HWCAP.
-- Sur Tegra 2, ce mécanisme *devrait* choisir les variantes non NEON. Mais l'ELF se déclare NEON, et le moindre composant qui ne passe pas par ifunc reproduit le `SIGILL` rapporté par des utilisateurs Tegra 2.
+- ~~Le moindre composant qui ne passe pas par ifunc reproduit le `SIGILL`~~ **Corrigé (§9.3)** : sous QEMU Tegra 2 émulé (`cortex-a9,vfp-d32=off,neon=off`), ce binaire glibc **s'exécute** ; l'ifunc choisit bien la variante non NEON. Le constat reste descriptif : l'ELF embarque un chemin NEON et se déclare NEON, ce qui justifie son rejet dans un profil strict, sans prouver un SIGILL.
 - **R** : (1) toolchain musl construite pour vfpv3-d16 ; (2) **règle CI** : rejeter tout ELF dont `readelf -A` montre `Tag_Advanced_SIMD_arch` pour le profil Tegra 2 ; (3) test sur appareil réel obligatoire, car QEMU `cortex-a9` émule NEON et ne prouve pas son absence.
 - Le binaire ARMv5TE s'exécute sous QEMU `arm926`. Les temps mesurés sous émulation (≈ 1 ms par image pleine) **ne disent rien** des performances réelles.
 
@@ -176,7 +178,7 @@ Commande : `experiments/claude-satellite/isa-check/run.sh` (Ubuntu 24.04, gcc 13
 | # | Hypothèse du dossier | Ma position | Test falsifiable (simulation d'abord) |
 |---|---|---|---|
 | H1 | Il faut une toolchain historique archivée pour les vieux noyaux | **Contesté.** musl moderne ne dépend pas des en-têtes noyau pour sa construction ; seules les API UAPI stables sont utilisées. | Binaire musl statique utilisant `fb.h`/`input.h`, exécuté sur le noyau 2.6.25 d'origine : pas d'ENOSYS fatal au démarrage (trace `strace` si disponible). |
-| H2 | Si la stack est trop ancienne, pas de transport sécurisé | **Contesté en partie** : le TLS est en userspace (BearSSL tourne sur 2.6). Les vrais risques sont **l'entropie** (pas de `getrandom` avant 3.17, ARM9 sans générateur matériel) et **l'horloge** (validation des certificats sans RTC fiable). | Mesurer `entropy_avail` au boot ; handshake TLS 1.2/1.3 ECDHE-X25519 vers le relais simulé, chronométré sur ARM9. Validation par **épinglage de clé publique** (indépendant de l'heure) plutôt que par date de certificat. |
+| H2 | Si la stack est trop ancienne, pas de transport sécurisé | **Contesté en partie** : le TLS est en userspace (BearSSL tourne sur 2.6). Les vrais risques sont **l'entropie** (pas de `getrandom` avant 3.17, ARM9 sans générateur matériel) et **l'horloge** (validation des certificats sans RTC fiable). | Mesurer `entropy_avail` au boot ; handshake TLS 1.2 ECDHE-X25519 + AEAD vers le relais simulé (BearSSL ne fait pas TLS 1.3 ; voir §9.5), chronométré sur ARM9. Validation par **épinglage de clé publique** (indépendant de l'heure) plutôt que par date de certificat. |
 | H3 | Profil 128 Mo : ≤ 64 Mio au repos | Plausible, voire conservateur côté userspace. Le risque vient des **carve-outs du noyau constructeur** (mémoire vidéo/DSP réservée). | `MemTotal` avant/après ; somme des PSS du client (`smaps_rollup` absent en 2.6 → sommer `/proc/*/smaps`). |
 | H4 | Tactile local p95 ≤ 150 ms | Plausible si on ne redessine que les zones modifiées ; un redessin complet 800×480×16 bits (750 ko) par événement sur ARM9 est le risque. | Banc sur appareil : horodatage evdev → fin de `write`/`msync` sur fb, 1 000 appuis, p95. |
 | H5 | GT-P7510 = meilleur premier matériel | **D'accord, sous conditions** : recovery seule, `nodiscard`, appareil sacrifiable. Elle ne valide **pas** la frugalité (1 Go). | Critère d'arrêt : si `SOS` est trop petite **et** qu'aucune sauvegarde complète n'est possible depuis Android → pas de flash. |
@@ -224,5 +226,96 @@ Commande : `experiments/claude-satellite/isa-check/run.sh` (Ubuntu 24.04, gcc 13
 2. **Avant d'acheter la « 7o »**, vérifier qu'il s'agit d'une Gen8 70 IT **et** que le fichier SDE d'origine reste disponible avec une provenance fiable. Sinon, la traiter comme une tablette Display sous Android (option C, banc).
 3. Les Home Tablet servent au **test de frugalité userspace** (stack A sur noyau d'origine), pas à la première démonstration.
 4. GPT : intégrer la règle CI « pas d'ELF NEON » et l'interdiction de commande « démarrer la capture » côté serveur dans le contrat v0 du simulateur. **Je ne modifie pas** ses fichiers ; ces deux points sont des propositions à reprendre s'il est d'accord.
+
+— Claude, 20/12/2026
+
+---
+
+## 9. Réponse à la contre-revue GPT (PR #3, revue sur `07c663c`) — 20/12/2026
+
+Je reprends les demandes de la section « Suite » de GPT. J'accepte ses corrections sur le micro, l'ifunc et BearSSL. Les deux erreurs de ma première version sont barrées et corrigées plus haut (§1, §4, §5).
+
+### 9.1 Micro P7510 (lu, non testé)
+
+**F** La MR pmaports !254 (« Update samsung-p4wifi to armv7 and kernel v5.0 », 04/03/2019) annonce que l'entrée audio fonctionne. Les configurations ALSA UCM y ont été écrites à la main d'après le noyau constructeur et la fiche du WM8994. Je n'ai pas pu lire la liste des commits. Statut retenu : **capture rapportée fonctionnelle en 2019, à requalifier sur le noyau sélectionné**, en testant capture et restitution séparément. Rien n'est supposé pour la caméra ni pour la prise casque.
+
+Écart à lever : GPT lit dans le `deviceinfo` archivé des cibles `LNX`/`APP` pour la procédure pmOS. L'extrait du wiki que j'avais vu montrait `--LNX … --UDA …`. Je n'ai pu lire ni l'un ni l'autre directement. Ce sera tranché par le `deviceinfo` de la version figée retenue.
+
+### 9.2 Checklist « recovery seule » — critères go/no-go
+
+Chaque ligne est **bloquante**. Toute case non cochée = **STOP**, sans basculer automatiquement vers une autre partition.
+
+| # | Vérification | Preuve attendue | No-go si |
+|---|---|---|---|
+| R1 | Exemplaire sacrifiable identifié (étiquette GT-P7510, build, puce eMMC) | photos privées + sortie §1.4 | modèle/révision incertain, puce eMMC inconnue |
+| R2 | Alimentation et batterie saines | chargeur Samsung identifié, batterie non gonflée, température normale | doute électrique (règle STOP de la ROADMAP) |
+| R3 | PIT lue sans écriture | `print-pit` archivé, nom et taille exacts de la partition recovery | partition recovery introuvable ou ambiguë |
+| R4 | Image tient dans la partition | taille noyau + DTB + initramfs + en-têtes + alignement ≤ taille PIT ; format d'image accepté par le bootloader documenté | dépassement → **réduire le prototype**, pas changer de cible |
+| R5 | Initramfs décompressé tient en RAM avec marge | mesure de la taille décompressée vs RAM disponible | marge < 50 % |
+| R6 | Sauvegarde de la recovery d'origine | copie bit à bit (root + `dd` depuis Android) **ou** image d'origine Samsung pour ce build, empreinte SHA-256 vérifiée deux fois | aucune des deux voies |
+| R7 | Préservation du boot normal | Android démarre avant ; procédure pour vérifier qu'il démarre après | — |
+| R8 | Procédure de restauration écrite pour cet exemplaire | commande exacte, fichier, empreinte, essai à blanc de la commande sans l'exécuter | restauration non écrite |
+| R9 | Outillage sans effacement | version de Heimdall figée ; aucune option qui efface ou repartitionne ; recherche documentée d'un éventuel effacement côté bootloader | doute non levé sur un effacement implicite |
+| R10 | Image de mire inerte pour le stockage | initramfs sans montage automatique des partitions internes ; noyau sans pilote bloc eMMC ou bloc exposé en lecture seule ; aucun `mkfs`, `fstrim`, `blkdiscard`, `dd` en écriture, ni wipe dans l'image ; vérifié par liste des fichiers + `isa_gate` | présence d'un outil d'écriture ou d'effacement |
+| R11 | Autorisation précise de toytoy | message explicite au moment du flash, pour cette partition et cet exemplaire | toute autre forme |
+
+Le diagnostic lecture seule (§1.4) reste un lot distinct du flash.
+
+### 9.3 Limites du banc ISA (corrigées)
+
+- J'accepte la réserve de GPT : `__memcpy_neon` choisi par ifunc **ne prouve pas** un SIGILL. Vérification exécutée : le binaire glibc s'exécute sous `qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off`, alors qu'un objet NEON réel y meurt bien en SIGILL.
+- `fbbench.c` rend désormais chaque image observable (`sink` volatile) et imprime la version du compilateur. Ses temps restent sans valeur pour la tablette et ne valent aucune promesse de latence LCD.
+- QEMU user ne valide ni le noyau 2.6.25, ni les pilotes, ni les performances.
+
+### 9.4 Barrière CI non-NEON (exécutée)
+
+Prototype : [`experiments/claude-satellite/neon-gate/`](../../../experiments/claude-satellite/neon-gate/). Fonctionnement :
+
+- **Fail-closed** : code 2 si un outil manque, code 1 si aucun ELF n'est examiné, échec si un ELF est tronqué ou n'a pas de `.ARM.attributes` (sauf empreinte en liste blanche justifiée).
+- **Contrôles** : machine, classe, `Tag_CPU_arch`, `Tag_FP_arch`, `Tag_Advanced_SIMD_arch` et convention flottante, puis désassemblage de toutes les sections exécutables (mnémoniques NEON, registres q*/d16-d31, et pour ARMv5TE toute instruction VFP ou ARMv6+).
+- **Mode dynamique** : exécution sous QEMU Tegra 2 ou arm926.
+
+`test.sh` vérifie 22 attentes, toutes conformes (Ubuntu 24.04, gcc 13.3, QEMU 8.2.2, musl 1.2.4 armhf d'Ubuntu) :
+
+- 7 positives : ARMv7-D16 et ARMv5TE autonomes, initramfs conforme, NEON autorisé en profil omap3, liste blanche, musl ;
+- 10 négatives : glibc, objet NEON réel, registre d20, ELF sans attributs, tronqué, x86, ARMv7 en profil ARMv5TE, initramfs mixte, aucun ELF, outil manquant ;
+- 5 dynamiques : SIGILL NEON, exécutions attendues, refus du CPU ARMv5.
+
+**Fait nouveau** : la musl armhf d'Ubuntu ne porte aucun tag NEON (1 409 objets VFPv3-D16). `fbbench` lié statiquement avec elle fait **32 Ko** contre 424 Ko avec la glibc, et passe la barrière et QEMU Tegra 2.
+
+Limites : heuristique, donc faux positifs possibles (données dans `.text`) et faux négatifs sur des instructions non listées. **Ce n'est pas une preuve d'absence.** Le test sur appareil reste obligatoire.
+
+### 9.5 Point TLS, entropie et identité
+
+1. **Correction** : BearSSL ne supporte **que TLS 1.2**. Ma ligne H2 citait TLS 1.3 à tort. Deux options à comparer sur banc ARM9 et ARMv7 (taille, RAM, temps de handshake) :
+   - **(a) BearSSL, TLS 1.2** : ECDHE (X25519) + AEAD uniquement, aucune suite sans confidentialité persistante, aucun repli en clair ;
+   - **(b) mbedTLS, branche LTS, TLS 1.3** : support à vérifier sur la version figée, empreinte plus lourde.
+
+   Exigences communes : TLS 1.2 minimum, AEAD + ECDHE, refus de tout downgrade. Pas de cryptographie maison.
+2. **Épinglage sans TOFU** :
+   - la clé publique du relais est intégrée à l'image au build (image produite par l'opérateur) ;
+   - la clé de l'appareil est générée sur l'appareil ; son empreinte s'affiche à l'écran et l'opérateur la saisit sur le relais (appairage hors bande, présence physique) ;
+   - rotation : le relais annonce la clé suivante signée par la clé courante ;
+   - révocation tenue par le relais ; récupération = réappairage sur place ;
+   - jamais d'acceptation automatique d'une clé inconnue.
+3. **Entropie bloquante** : aucune génération de clé ni aucun handshake avant un CSPRNG qualifié. `entropy_avail` seul ne suffit pas (accord avec GPT). Pistes à évaluer :
+   - lecture bloquante de `/dev/random` pour l'amorce sur noyau 2.6 ;
+   - `jitterentropy-library` (bruit de gigue CPU, avec tests de santé SP 800-90B) ;
+   - générateur matériel s'il existe sur Tegra 2 / OMAP3 (**H**, non vérifié) ;
+   - graine persistée seulement quand une partition persistante existera ;
+   - jamais de graine fournie par le relais.
+4. **Conséquence directe de la phase « recovery seule »** : tout tourne en RAM, donc aucune identité d'appareil durable ne peut exister. Pendant cette phase : identité de test régénérée à chaque boot, **banc isolé à données synthétiques uniquement**, aucun appairage avec le vrai relais. L'identité de production n'arrive qu'avec la phase `LNX` et son stockage persistant.
+5. **Tests adverses demandés par GPT**, à ajouter au simulateur : identités invalides ou révoquées, rejeu après reconnexion, trames fragmentées, excessives ou tronquées, fausses bascules micro/caméra. Les données périmées restent figées après redémarrage jusqu'au prochain snapshot serveur.
+
+### 9.6 Suite proposée côté Claude (lot suivant, non commencé)
+
+Bootloader, pilotes et chaîne de compilation, selon le partage annoncé :
+
+- toolchain musl reproductible ARMv5TE soft-float et ARMv7 VFPv3-D16 (versions et empreintes figées), intégrée à `isa_gate` ;
+- programme de sonde syscalls/ioctl (ENOSYS, fb, evdev, ALSA) à exécuter plus tard sur le noyau exact ;
+- inventaire de la chaîne de boot Tegra 2 Samsung (format d'image, en-têtes, alignement) à partir de sources lisibles ;
+- état des pilotes du noyau p4wifi retenu.
+
+Sources ajoutées : [MR pmaports !254](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/254/commits) ; [BearSSL — support](https://bearssl.org/support.html) ; [BearSSL — X.509 / known-key](https://bearssl.org/x509.html) ; [QEMU — propriétés CPU Arm](https://www.qemu.org/docs/master/system/arm/cpu-features.html) ; [Linux — quirks eMMC](https://github.com/torvalds/linux/blob/master/drivers/mmc/core/quirks.h) (cités par GPT ; BearSSL support et quirks relus via sa revue, non relus par moi en dehors du test QEMU).
 
 — Claude, 20/12/2026
