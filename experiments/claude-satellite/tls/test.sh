@@ -8,16 +8,23 @@
 set -eu
 [ $# -eq 3 ] || { echo "usage: $0 SYSROOTS MBEDTLS_BUILD_PREFIX GPT_DIR" >&2; exit 2; }
 S=$1; MB=$2; G=$3; HERE=$(cd "$(dirname "$0")" && pwd); GATE="python3 $HERE/../neon-gate/isa_gate.py"
-W=$(mktemp -d); trap 'kill $RELAY $TLS12 2>/dev/null || true; rm -rf "$W"' EXIT
-RELAY=""; TLS12=""
+W=$(mktemp -d); trap 'kill $RELAY $TLS12 $BAD 2>/dev/null || true; rm -rf "$W"' EXIT
+RELAY=""; TLS12=""; BAD=""
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 for n in armv5te armv7-d16; do
   B="$MB$n"
   "$S/$n/bin/musl-cc" -Os -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I"$B/include" -I"$G/net" -I"$G/ui" "$HERE/edl1_mbedtls.c" "$G/net/sat_net.c" "$G/ui/panel.c" \
     "$B/library/libmbedtls.a" "$B/library/libmbedx509.a" "$B/library/libmbedcrypto.a" \
-    -Wl,--wrap=calloc,--wrap=free -o "$W/edl1-$n"
+    -DMBEDTLS_PLATFORM_MEMORY -o "$W/edl1-$n"
+  # variante de BANC seulement : /dev/random simulable, délai d'aléa 3 s
+  "$S/$n/bin/musl-cc" -Os -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$B/include" -I"$G/net" -I"$G/ui" "$HERE/edl1_mbedtls.c" "$G/net/sat_net.c" "$G/ui/panel.c" \
+    "$B/library/libmbedtls.a" "$B/library/libmbedx509.a" "$B/library/libmbedcrypto.a" \
+    -DMBEDTLS_PLATFORM_MEMORY -DEDL1_LAB_DEV_RANDOM_ENV -DEDL1_ENTROPY_TIMEOUT_S=3 -o "$W/edl1lab-$n"
 done
+# l'image ne doit pas contenir la porte de banc
+if strings "$W/edl1-armv7-d16" | grep -q EDL1_LAB_DEV_RANDOM; then echo "FAIL porte de banc dans le binaire"; exit 1; fi
 $GATE --profile tegra2 "$W/edl1-armv7-d16" | tail -1
 $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/edl1-armv5te" | tail -1
 
@@ -53,10 +60,37 @@ while True:
 PY
 for i in $(seq 50); do [ -s tls12.out ] && break; sleep 0.1; done
 P12=$(head -1 tls12.out)
+# certificats serveur piégés (bonne clé épinglée, CA de labo sauf « autreca ») :
+# joker seul, CN seul sans SAN, expiré, pas encore valide, autre CA
+python3 "$HERE/badcerts.py" "$W" eidolon-pi-lab
+python3 - "$W" >bad.out 2>&1 <<'PY' & BAD=$!
+import socket, ssl, sys, threading
+w = sys.argv[1]
+def serve(name):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(f"{w}/bad-{name}.crt", f"{w}/eidolon-pi-lab.key")
+    ctx.verify_mode = ssl.CERT_REQUIRED; ctx.load_verify_locations(f"{w}/ca.crt")
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(4)
+    print(name, s.getsockname()[1], flush=True)
+    while True:
+        c, _ = s.accept()
+        try:
+            t = ctx.wrap_socket(c, server_side=True); t.recv(64); t.close()
+        except Exception: c.close()
+names = ["joker", "cnseul", "expire", "futur", "autreca"]
+for n in names: threading.Thread(target=serve, args=(n,), daemon=True).start()
+threading.Event().wait()
+PY
+for i in $(seq 50); do [ "$(wc -l <bad.out 2>/dev/null || echo 0)" -ge 5 ] && break; sleep 0.1; done
+bp() { awk -v n="$1" '$1==n{print $2}' bad.out; }
+mkfifo random.fifo
 
 pass=0; fail=0
-expect() { want=$1; desc=$2; shift 2; set +e; "$@" >log 2>&1; got=$?; set -e
-  if [ "$got" = "$want" ]; then echo "PASS ($got) $desc"; pass=$((pass+1)); grep -E "^TLS|tas maximal" log | sed 's/^/      /'
+# expectm CODE MOTIF DESC CMD… : code ET raison (motif dans la sortie) vérifiés
+expectm() { motif=$2; want=$1; shift 2; expect "$want" "$@"; if ! grep -qE "$motif" log; then
+  echo "FAIL raison attendue « $motif » absente"; sed 's/^/      /' log; fail=$((fail+1)); pass=$((pass-1)); fi; }
+expect() { want=$1; desc=$2; shift 2; set +e; "$@" >log 2>&1; got=$?; set -e; cp log "log.$pass.$fail"
+  if [ "$got" = "$want" ]; then echo "PASS ($got) $desc"; pass=$((pass+1)); grep -E "^TLS|tas mbedTLS" log | sed 's/^/      /'
   else echo "FAIL attendu $want obtenu $got : $desc"; sed 's/^/      /' log; fail=$((fail+1)); fi; }
 for spec in "armv5te:arm926,vfp=off" "armv7-d16:cortex-a9,vfp-d32=off,neon=off"; do
   n=${spec%%:*}; cpu=${spec#*:}; Q="qemu-arm -cpu $cpu $W/edl1-$n"
@@ -65,7 +99,26 @@ for spec in "armv5te:arm926,vfp=off" "armv7-d16:cortex-a9,vfp-d32=off,neon=off";
   expect 1 "$n : mauvais nom de serveur (SAN)"     $Q 127.0.0.1 "$PORT" autre-nom ca.crt tablet-lab.crt tablet-lab.key "$PIN"
   expect 1 "$n : certificat client signé mais non autorisé" $Q 127.0.0.1 "$PORT" eidolon-pi-lab ca.crt unapproved.crt unapproved.key "$PIN"
   expect 1 "$n : serveur TLS 1.2 seulement (pas de repli)" $Q 127.0.0.1 "$P12" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$PIN"
+  bad() { expectm 1 "$2" "$n : certificat serveur piégé « $1 » (bonne épingle)" $Q 127.0.0.1 "$(bp $1)" "$3" ca.crt tablet-lab.crt tablet-lab.key "$PIN"; }
+  bad joker   "SAN DNS exacts"          pi.eidolon-lab    # mbedTLS seul l'accepterait
+  bad cnseul  "SAN DNS exacts"          eidolon-pi-lab    # mbedTLS seul l'accepterait (repli CN)
+  bad expire  "has expired"             eidolon-pi-lab
+  bad futur   "validity starts in the future" eidolon-pi-lab
+  bad autreca "not correctly signed|isn't correctly signed|not trusted" eidolon-pi-lab
+  expect 2 "$n : épingle en majuscules refusée"   $Q 127.0.0.1 "$PORT" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$(echo "$PIN" | tr a-f A-F)"
+  expect 2 "$n : épingle avec paire partielle (« 0 »+espace)" $Q 127.0.0.1 "$PORT" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$(echo "$PIN" | sed 's/^../0 /')"
+  expect 2 "$n : nom attendu avec joker refusé"   $Q 127.0.0.1 "$PORT" '*.lab' ca.crt tablet-lab.crt tablet-lab.key "$PIN"
+  # aléa : getrandom → ENOSYS (noyau ancien simulé par seccomp) et /dev/random
+  # remplacé par une FIFO jamais alimentée → échec fermé code 3 dans le délai
+  L="qemu-arm -cpu $cpu $W/edl1lab-$n"
+  t0=$(date +%s)
+  expectm 3 "aléa indisponible" "$n : getrandom absent + /dev/random bloquant → échec fermé borné" \
+    env EDL1_LAB_DEV_RANDOM="$W/random.fifo" python3 "$HERE/enosys_getrandom.py" $L 127.0.0.1 "$PORT" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$PIN"
+  echo "      durée $(( $(date +%s) - t0 )) s (borne 3 s)"
+  expect 0 "$n : getrandom absent + /dev/random disponible (repli amont) → succès" \
+    env EDL1_LAB_DEV_RANDOM=/dev/urandom python3 "$HERE/enosys_getrandom.py" $L 127.0.0.1 "$PORT" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$PIN"
 done
+[ -n "${KEEP_LOGS:-}" ] && cp -r "$W" "$KEEP_LOGS"
 ls -l "$W"/edl1-armv5te "$W"/edl1-armv7-d16 | awk '{print $5, $9}'
 echo "RÉSUMÉ : réussis=$pass échoués=$fail"
 [ $fail -eq 0 ]

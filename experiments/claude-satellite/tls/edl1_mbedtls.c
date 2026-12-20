@@ -7,9 +7,10 @@
  *  - épingle SHA-256 du SPKI DER du serveur, vérifiée APRÈS la validation normale ;
  *  - certificat client présenté (mTLS) ;
  *  - cœur EDL1 de GPT (sat_net.c) inchangé : HELLO, SNAPSHOT, CLOCK, PING ;
- *  - mesure du tas maximal (calloc/free enveloppés à l'édition de liens) et
- *    du temps de poignée de main.
- * Codes : 0 succès ; 1 échec fermé (dont refus attendu) ; 2 usage.
+ *  - nom : SAN DNS exact exigé (joker et CN seul refusés, comme tls_openssl) ;
+ *  - mesure du tas mbedTLS (rappels dédiés) et du temps de poignée de main.
+ * Codes : 0 succès ; 1 échec fermé (dont refus attendu) ; 2 usage ;
+ *         3 aléa indisponible dans le délai (amorçage borné).
  */
 #define _GNU_SOURCE
 #include "sat_net.h"
@@ -18,6 +19,7 @@
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/pk.h>
+#include <mbedtls/platform.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
@@ -27,50 +29,78 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
-/* ---------- comptage du tas (--wrap=calloc --wrap=free) ----------
- * En édition statique, --wrap=free s'applique AUSSI aux appels internes de la
- * libc (fclose, freeaddrinfo…) sur des blocs alloués par malloc : un en-tête
- * avec marqueur distingue nos blocs, les autres sont rendus tels quels. */
-void *__real_calloc(size_t n, size_t s);
-void __real_free(void *p);
+/* ---------- comptage du tas mbedTLS ----------
+ * Rappels dédiés (MBEDTLS_PLATFORM_MEMORY + mbedtls_platform_set_calloc_free) :
+ * seuls les blocs alloués par mbedTLS passent ici, et tous ont notre en-tête.
+ * Aucune lecture avant un pointeur d'origine inconnue (revue GPT b96a8c6).
+ * Mesure = tas mbedTLS seul (hors libc, pile, RSS). */
 static size_t heap_cur, heap_peak;
-static const uint64_t MAGIC = 0x45444c314d42544cull;   /* « EDL1MBTL » */
-void *__wrap_calloc(size_t n, size_t s) {
-    if (s && n > (SIZE_MAX - 16) / s) return NULL;
+#define HDR 16u
+static void *cnt_calloc(size_t n, size_t s) {
+    if (s && n > (SIZE_MAX - HDR) / s) return NULL;
     size_t sz = n * s;
-    unsigned char *p = __real_calloc(1, sz + 16);
+    unsigned char *p = calloc(1, sz + HDR);
     if (!p) return NULL;
-    uint64_t sz64 = sz;
-    memcpy(p, &MAGIC, 8); memcpy(p + 8, &sz64, 8);
+    memcpy(p, &sz, sizeof sz);
     heap_cur += sz;
     if (heap_cur > heap_peak) heap_peak = heap_cur;
-    return p + 16;
+    return p + HDR;
 }
-void __wrap_free(void *q) {
+static void cnt_free(void *q) {
     if (!q) return;
-    unsigned char *p = (unsigned char *)q - 16;
-    uint64_t m, sz;
-    memcpy(&m, p, 8);
-    if (m != MAGIC) { __real_free(q); return; }   /* bloc alloué hors calloc enveloppé */
-    memcpy(&sz, p + 8, 8);
-    memset(p, 0, 8);
-    heap_cur -= (size_t)sz;
-    __real_free(p);
+    unsigned char *p = (unsigned char *)q - HDR;
+    size_t sz; memcpy(&sz, p, sizeof sz);
+    heap_cur -= sz;
+    free(p);
+}
+
+/* ---------- aléa ----------
+ * mbedTLS 3.6.8 : getrandom(2), puis, si ENOSYS (noyau < 3.17, cas des
+ * tablettes), fopen(mbedtls_platform_dev_random) = "/dev/random" par défaut
+ * (CVE-2026-34871). On NE remplace PAS la source : sur un vieux noyau
+ * /dev/random peut bloquer, donc l'amorçage est borné (fermé en échec, code 3)
+ * et ce client tourne dans un processus séparé de l'interface. */
+#ifndef EDL1_ENTROPY_TIMEOUT_S
+#define EDL1_ENTROPY_TIMEOUT_S 20
+#endif
+static void entropy_timeout(int sig) {
+    (void)sig;
+    static const char m[] = "[edl1-mbedtls] aléa indisponible (amorçage bloqué) : échec fermé\n";
+    if (write(2, m, sizeof m - 1) < 0) { /* rien */ }
+    _exit(3);
 }
 
 static uint64_t mono_ms(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
 }
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;   /* majuscules, espaces, signes : refus (épingle canonique) */
+}
 static int hexpin(const char *s, unsigned char out[32]) {
     if (strlen(s) != 64) return -1;
     for (int i = 0; i < 32; i++) {
-        unsigned v;
-        if (sscanf(s + 2 * i, "%2x", &v) != 1) return -1;
-        out[i] = (unsigned char)v;
+        int hi = hexval(s[2 * i]), lo = hexval(s[2 * i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (unsigned char)(hi << 4 | lo);
     }
     return 0;
+}
+/* Politique de nom identique à tls_openssl (GPT) : le nom attendu doit figurer
+ * EXACTEMENT dans un SAN DNS ; jamais de joker, jamais le CN seul. mbedTLS
+ * accepte les deux : vérification explicite après la validation normale. */
+static int san_exact(const mbedtls_x509_crt *crt, const char *name) {
+    size_t nl = strlen(name);
+    if (!nl || strchr(name, '*')) return -1;
+    for (const mbedtls_x509_sequence *q = &crt->subject_alt_names; q && q->buf.p; q = q->next) {
+        if (q->buf.tag != (MBEDTLS_ASN1_CONTEXT_SPECIFIC | MBEDTLS_X509_SAN_DNS_NAME)) continue;
+        if (q->buf.len == nl && !memcmp(q->buf.p, name, nl)) return 0;
+    }
+    return -1;
 }
 static void err(const char *what, int ret) {
     char b[128]; mbedtls_strerror(ret, b, sizeof b);
@@ -96,7 +126,15 @@ int main(int argc, char **argv) {
         return 2;
     }
     unsigned char pin[32];
-    if (hexpin(argv[7], pin)) return 2;
+    if (hexpin(argv[7], pin)) { fputs("épingle : 64 chiffres hexadécimaux minuscules\n", stderr); return 2; }
+    if (strchr(argv[3], '*')) { fputs("nom attendu : pas de joker\n", stderr); return 2; }
+    mbedtls_platform_set_calloc_free(cnt_calloc, cnt_free);
+#ifdef EDL1_LAB_DEV_RANDOM_ENV
+    /* banc seulement : simuler un /dev/random bloquant (jamais en image) */
+    { const char *e = getenv("EDL1_LAB_DEV_RANDOM"); if (e) mbedtls_platform_dev_random = e; }
+#endif
+    signal(SIGALRM, entropy_timeout);
+    alarm(EDL1_ENTROPY_TIMEOUT_S);
     signal(SIGPIPE, SIG_IGN);
     int rc = 1, ret;
     mbedtls_net_context net; mbedtls_ssl_context ssl; mbedtls_ssl_config conf;
@@ -107,6 +145,7 @@ int main(int argc, char **argv) {
     mbedtls_entropy_init(&ent); mbedtls_ctr_drbg_init(&drbg);
     if ((ret = psa_crypto_init()) != PSA_SUCCESS) { fprintf(stderr, "psa_crypto_init %d\n", ret); goto out; }
     if ((ret = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &ent, (const unsigned char *)"eidolon-edl1", 12))) { err("aléa", ret); goto out; }
+    alarm(0);   /* amorçage terminé */
     if ((ret = mbedtls_x509_crt_parse_file(&ca, argv[4]))) { err("CA", ret); goto out; }
     if ((ret = mbedtls_x509_crt_parse_file(&own, argv[5]))) { err("certificat client", ret); goto out; }
     if ((ret = mbedtls_pk_parse_keyfile(&key, argv[6], NULL, mbedtls_ctr_drbg_random, &drbg))) { err("clé client", ret); goto out; }
@@ -124,13 +163,22 @@ int main(int argc, char **argv) {
 
     uint64_t t0 = mono_ms();
     while ((ret = mbedtls_ssl_handshake(&ssl)) != 0) {
-        if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) { err("poignée de main", ret); goto out; }
+        if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+            err("poignée de main", ret);
+            uint32_t fl = mbedtls_ssl_get_verify_result(&ssl);
+            if (fl && fl != (uint32_t)-1) {
+                char vb[256]; mbedtls_x509_crt_verify_info(vb, sizeof vb, "  ", fl);
+                fprintf(stderr, "[edl1-mbedtls] drapeaux X.509 0x%x\n%s", (unsigned)fl, vb);
+            }
+            goto out;
+        }
     }
     uint64_t t_hs = mono_ms() - t0;
     if ((ret = (int)mbedtls_ssl_get_verify_result(&ssl)) != 0) { fprintf(stderr, "vérification 0x%x\n", ret); goto out; }
     /* épingle SPKI, en plus de la validation normale */
     const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&ssl);
     if (!peer) { fputs("pas de certificat serveur\n", stderr); goto out; }
+    if (san_exact(peer, argv[3])) { fputs("[edl1-mbedtls] nom absent des SAN DNS exacts (joker/CN refusés)\n", stderr); goto out; }
     unsigned char der[512], h[32];
     int dl = mbedtls_pk_write_pubkey_der((mbedtls_pk_context *)&peer->pk, der, sizeof der);
     if (dl <= 0) { err("SPKI", dl); goto out; }
@@ -173,7 +221,7 @@ int main(int argc, char **argv) {
     if (c.ready && c.have_snapshot && c.have_clock && pongs) rc = 0;
     mbedtls_ssl_close_notify(&ssl);
 out:
-    printf("tas maximal %zu octets\n", heap_peak);
+    printf("tas mbedTLS maximal %zu octets (hors RSS)\n", heap_peak);
     mbedtls_net_free(&net); mbedtls_ssl_free(&ssl); mbedtls_ssl_config_free(&conf);
     mbedtls_x509_crt_free(&ca); mbedtls_x509_crt_free(&own); mbedtls_pk_free(&key);
     mbedtls_ctr_drbg_free(&drbg); mbedtls_entropy_free(&ent); mbedtls_psa_crypto_free();

@@ -54,3 +54,22 @@
 - Configuration mbedTLS réduite et mesurée (taille, tas, temps de poignée de main sur appareil).
 - Adaptateur `tls_mbedtls.c` non bloquant, à l'interface de `tls_openssl.h` de GPT, pour substitution directe.
 - Intégration dans `sat-demo`, derrière une option désactivée par défaut : la première image RAM reste **hors réseau**.
+
+---
+
+## Réponse à la contre-revue GPT `b96a8c6` (exécuté, 20/12 soir)
+
+**Requalification ARM de ton nouveau test** (`tests/test_sat_net.c`, 65 536 décalages + 100 000 trames CLOCK) : compilé avec musl et exécuté sous QEMU ARMv5TE (`arm926,vfp=off`) et Tegra 2 (`cortex-a9,vfp-d32=off,neon=off`). Code 0 sur les deux, sortie **identique à l'octet près** à l'hôte (36 022 trames valides, 63 978 refusées) ; isa_gate tegra2 OK.
+
+| Point GPT | Traitement |
+|---|---|
+| Banc de mesure : `__wrap_free` lit 16 octets avant un pointeur d'origine inconnue | Supprimé. mbedTLS est compilé avec `MBEDTLS_PLATFORM_MEMORY`, et le client installe ses rappels par `mbedtls_platform_set_calloc_free` : seuls les blocs de mbedTLS passent par le compteur, et tous portent son en-tête. Résultat : **tas mbedTLS ≈ 59 Ko**, libellé « hors RSS ». |
+| `sscanf("%2x")` accepte des paires partielles | Analyse stricte : exactement 64 caractères `0-9a-f` minuscules, sinon code 2 (tests : majuscules, `"0 "`). |
+| Contrôle de commit qui n'échoue pas | `build-mbedtls.sh` **échoue** si le commit ≠ `82e69999…` ou si le sous-module framework ≠ `ced31491…`. La signature de l'étiquette reste **non vérifiée** : c'est un préalable avant toute image hors labo. |
+| CVE-2026-34871, `/dev/random` | Source lue : `getrandom(2)` d'abord ; sur `ENOSYS` (noyau < 3.17, **cas des tablettes**), `fopen(mbedtls_platform_dev_random)` = `/dev/random`. **La source n'est pas remplacée** (pas de passage à `/dev/urandom`). L'amorçage, PSA compris, est **borné** : passé le délai, le client échoue fermé avec le code 3. Banc : un filtre seccomp renvoie `ENOSYS` pour `getrandom` et une FIFO joue un `/dev/random` qui ne répond jamais → code 3 en 3 s. Si la FIFO est remplacée par une vraie source → succès par le repli amont. La porte de banc (`EDL1_LAB_DEV_RANDOM_ENV`) est absente du binaire normal, et le test le vérifie. |
+| Politique de nom identique à `tls_openssl` | mbedTLS seul **accepte** un SAN joker (`*.eidolon-lab` pour `pi.eidolon-lab`) et **retombe sur le CN** quand il n'y a pas de SAN : les deux cas sont démontrés. Ajout de `san_exact` : le nom doit figurer exactement dans un SAN DNS ; un nom attendu contenant `*` est refusé. |
+| Chaîne, dates | Certificats piégés portant **la bonne clé épinglée** : expiré (drapeau 0x1), pas encore valide (0x200), autre CA (0x8). Le test vérifie le code de sortie **et** la raison, pas seulement l'échec. |
+| Gel tactile | Décision d'architecture : le client TLS tourne dans **un processus séparé** de `sat-demo`, avec la même discipline que le cœur EDL1. La crypto synchrone ne peut donc pas bloquer la boucle d'interface. Le test de non-gel (écart maximal de la boucle UI pendant une poignée de main ARMv5) sera fait avec l'intégration. |
+| Heure | Sans heure UTC système plausible, la validation des dates échoue fermée (cas « futur »). Les trames CLOCK EDL1 ne servent qu'à l'affichage, jamais à la validation. |
+
+**Banc TLS : 30/30** (15 cas × 2 CPU). Binaires : 664 Ko (ARMv5TE), 683 Ko (ARMv7-D16), toujours en configuration par défaut non réduite.
