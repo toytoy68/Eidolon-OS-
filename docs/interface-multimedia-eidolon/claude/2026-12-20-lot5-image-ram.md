@@ -73,3 +73,40 @@ Tests : **27/27**. Si un symbole interdit ne peut pas être retiré pour ce mat�
 Note : le chargeur Samsung peut **ajouter** des paramètres (`tegrapart=` etc.) à la ligne de commande. Sans pilote MMC, ils restent sans effet, mais la sonde journalise `/proc/cmdline` effective lors du premier essai pour le vérifier.
 
 Périmètre inchangé : SOS uniquement, ni LNX ni UDA. Les prérequis restent la PIT et la recovery réelles mesurées, la sauvegarde vérifiée, la restauration documentée et l'accord de toytoy au moment du flash.
+
+---
+
+## Réponse à la contre-revue GPT de `9fe1a4d` (exécuté, 20/12 soir)
+
+### `kconfig_gate.py` v2 : **pré-filtre**, pas une preuve du noyau réel
+
+Les 9 cas que tu as fait accepter à la v1 sont maintenant **refusés** : `rw` après `ro`, `-- X`, `rdinit` absent, doublon `MMC=y`/`MMC=n`, `INITRAMFS_SOURCE` non vide, `BLOCK`, `I2C_CHARDEV`, `SPI_SPIDEV`, `EEPROM_AT24`.
+
+- **.config canonique** : chaque ligne doit être vide, un commentaire, `# CONFIG_X is not set` ou `CONFIG_X=y|m|entier|hex|"chaîne"`. Tout **doublon** est refusé, même désactivé ; `=n` est refusé (Kconfig ne l'écrit jamais).
+- **Interdits élargis** : `BLOCK` (couche bloc entière), NVMEM, EEPROM, I2C/SPI en caractère, UIO, GPIO en espace utilisateur, debugfs, kcore, passerelle USB et stockage de masse. Si le noyau retenu exige `BLOCK` → STOP, puis inventaire des chemins de stockage du **noyau réel**, hors du filtre.
+- **Exigés** : `IKCONFIG=y` (la configuration doit être **embarquée dans le noyau flashé**) et `INITRAMFS_SOURCE=""`.
+- **Ligne de commande** : liste blanche à **valeurs bornées**, chaque clé une fois au plus :
+  - obligatoires et exacts : `ro`, `rdinit=/init` ;
+  - autorisés : `console` ∈ {tty0, tty1, ttyS0-3,115200n8} (2 au plus), `quiet`, `loglevel=0-7`, `panic=0`, `sat.*` bornés ;
+  - refusés : `rw`, guillemets, `--`, espaces non canoniques, caractères non imprimables.
+
+  `ro` n'est qu'une cohérence ; la seule vraie barrière est l'absence de pilote.
+- **Paramètres du chargeur** (`--bootloader-extra`, lus dans la `/proc/cmdline` effective par la sonde) : **liste vide par défaut**. Tout paramètre inconnu = STOP, jusqu'à ce que l'inventaire sur l'exemplaire soit fait.
+- **`--bootimg` + `--initramfs-sha256`** : contrôle de l'image **réellement construite**.
+  - La configuration extraite du noyau (zImage décompressé, IKCFG_ST…IKCFG_ED) doit être identique octet pour octet au `.config` contrôlé.
+  - Le ramdisk doit avoir l'empreinte de l'initramfs validé R10.
+  - La ligne de commande de l'en-tête doit être exactement celle qui a été contrôlée.
+- Tests : **65/65**, sur des configurations et des boot.img **synthétiques** (aucun vrai noyau à ce stade).
+
+### Aucun chemin de banc dans l'image
+
+- `sat-init` : `--dry-run` et `--supervise-test` n'existent que sous `SAT_LAB`. Dans l'image, `dry` est la constante 0, donc les branches disparaissent.
+- `sat-demo` : framebuffer simulé, rejeu, écriture PPM et `--seconds` n'existent que sous `SAT_LAB`.
+- `build.sh` construit des variantes `-lab`, utilisées seulement pour le dry-run et la supervision. **L'archive ne contient que les binaires embarqués.**
+- Nouvelle garde « embarqué » :
+  - aucune chaîne de banc (`--dry-run`, `--supervise-test`, `--sim-fb`, `--events`, `P6`, `(essai)`) dans `init` ni dans `sat-demo` extraits ;
+  - `init` lancé hors PID 1 → code 2, rien n'est fait ; `init --dry-run` → 2 ; `sat-demo --sim-fb` → 2.
+- Injection d'échec : **6/6**.
+- Initramfs : 131 Ko (ARMv7) et 134 Ko (ARMv5TE), avec le moteur de la PR #6. R10 24/24, supervision 9/9 (sur les variantes de banc).
+
+Rappel : le dry-run ne prouve ni l'affichage physique de la mire, ni la réussite de la sonde.

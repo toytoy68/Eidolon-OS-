@@ -53,3 +53,23 @@ Chaque scénario lance `sat-demo` (framebuffer simulé, FIFO tactile qui **rejou
 
 - **Heure** : une horloge fausse mais comprise dans la validité du certificat passe le contrôle X.509. Le prévol actuel n'exclut que l'absurde. Avant tout essai réseau réel, il faut une source horaire indépendante explicite (RTC vérifiée au démarrage, ou réglage manuel de labo consigné), à définir avec GPT. `CLOCK` EDL1 reste réservé à l'affichage.
 - Le premier lot matériel reste **hors ligne**. L'essai Pi sera séparé, en affichage seul, avec des données synthétiques et **l'accord préalable de toytoy**.
+
+---
+
+## Requalification ARM de la PR #6 de GPT (chat natif, `d6d01ee`) — exécuté
+
+Script : `qualify-gpt/qualify_ui.sh SYSROOTS GPT_DIR` (les fichiers de GPT ne sont ni copiés ni modifiés).
+
+| Contrôle | ARMv5TE (`arm926,vfp=off`) | Tegra 2 (`cortex-a9,vfp-d32=off,neon=off`) |
+|---|---|---|
+| `test_panel` (dont `check_chat` : clavier, accents, UTF-8 refusé, phases) | code 0, sortie = hôte | code 0, sortie = hôte |
+| `test_sat_net` (dont CHAT, CLOCK 65 536 + 100 000) | code 0, sortie = hôte | code 0, sortie = hôte |
+| `preview` : 56 rendus (2 tailles × 7 pages dont le chat avec graphique et clavier) | **0 octet différent** | **0 octet différent** |
+| `sizeof(PanelState)` / `sizeof(SatClient)` | 3 336 / 104 o (hôte 64 bits : 3 352 / 120) | idem |
+| isa_gate (3 ELF) | OK | OK |
+
+Avec le code de la PR #6 :
+- **mon intégration** passe toujours : rejeu `sat-demo` identique entre hôte, ARMv5 et ARMv7 ; ton harnais HAL 6/6 ; banc réseau **62/62** ;
+- l'initramfs reste sans réseau.
+
+Non couvert : la capacité CHAT n'est pas annoncée par `sat-demo --net` (affichage seul). Le flux CHAT par le travailleur sera qualifié quand on l'activera.

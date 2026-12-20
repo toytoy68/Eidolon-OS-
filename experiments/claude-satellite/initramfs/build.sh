@@ -15,9 +15,14 @@ case $P in armv7-d16) T=arm-linux-gnueabihf; PROF=tegra2; CPU="cortex-a9,vfp-d32
 mkdir -p "$OUT"; U="$OUT/uapi-$P"; rm -rf "$U"; mkdir -p "$U"
 for d in linux asm asm-generic sound drm; do cp -r "/usr/$T/include/$d" "$U/"; done
 CC="$S/$P/bin/musl-cc"; CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffunction-sections -fdata-sections -Wl,--gc-sections"
-$CC $CF -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/sat-init-$P"
+# binaires EMBARQUÉS (dans l'archive) : sans SAT_LAB, donc sans dry-run, sans
+# exécution de programme arbitraire, sans framebuffer simulé ni écriture PPM ;
+# variantes -lab : uniquement pour les essais hors PID 1 de ce script.
+for v in "" -lab; do D=""; [ -n "$v" ] && D="-DSAT_LAB"
+  $CC $CF $D -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/sat-init$v-$P"
+  $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo$v-$P"
+done
 $CC $CF -Wno-unused-parameter "$X/probe/sat-probe.c" -o "$OUT/sat-probe-$P"
-$CC $CF -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo-$P"
 GATE="python3 $X/neon-gate/isa_gate.py --profile $PROF"
 if [ $P = armv5te ]; then
   H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
@@ -26,7 +31,7 @@ fi
 M="python3 $HERE/mkinitramfs.py"
 # Fail-closed (revue GPT) : chaque garde écrit dans un fichier, son code est
 # vérifié AVANT affichage (pas de tube qui masque l'échec en sh POSIX).
-# SAT_FAULT=repro|r10|gate|dryrun|negatifs injecte un échec réel dans la garde
+# SAT_FAULT=repro|r10|gate|dryrun|embarque|negatifs injecte un échec réel dans la garde
 # nommée (test_build_failclosed.sh vérifie que la construction échoue).
 F=${SAT_FAULT:-}
 guard() { name=$1; shift; log="$OUT/guard-$name-$P.log"
@@ -49,12 +54,30 @@ guard isa $GATE "$R"
 # essai de sat-init hors PID 1 : aucun montage, aucun exec ; racine extraite
 mkdir -p "$R/proc" && printf 'console=tty0 sat.rotation=90 sat.demo_data\n' >"$R/proc/cmdline"
 DRY="--dry-run"; [ "$F" = dryrun ] && DRY="--dry-runX"
-guard essai-pid1 qemu-arm -cpu "$CPU" "$R/init" $DRY "$R"
+guard essai-pid1 qemu-arm -cpu "$CPU" "$OUT/sat-init-lab-$P" $DRY "$R"
 sed 's/^/  /' "$OUT/guard-essai-pid1-$P.log"
 rm -rf "$R/proc"
 ls -l "$OUT/initramfs-$P.cpio.gz" | awk '{print "initramfs " $5 " octets"}'
 # shellcheck disable=SC2086
 NEG="$OUT/initramfs-$P.cpio.gz"; [ "$F" = negatifs ] && NEG="$OUT/sat-init-$P"
 guard negatifs python3 "$HERE/test_r10.py" "$NEG" $(echo $SHAS | sed 's/--sha //g')
+# binaires embarqués : aucune branche de banc (chaînes absentes, options refusées)
+embedded() {
+  for b in "$R/init" "$R/bin/sat-demo"; do
+    for k in -- --dry-run --supervise-test --sim-fb --events "P6" "(essai)"; do
+      [ "$k" = -- ] && continue
+      if strings "$b" | grep -qF -- "$k"; then echo "branche de banc « $k » dans $b"; return 1; fi
+    done
+  done
+  set +e
+  qemu-arm -cpu "$CPU" "$R/init" --dry-run "$R" >/dev/null 2>&1; a=$?
+  qemu-arm -cpu "$CPU" "$R/init" >/dev/null 2>&1; b=$?
+  qemu-arm -cpu "$CPU" "$R/bin/sat-demo" --sim-fb 800x480:16:0 --events /dev/null --out /dev/null >/dev/null 2>&1; c=$?
+  set -e
+  [ $a = 2 ] && [ $b = 2 ] && [ $c = 2 ] || { echo "codes inattendus : init --dry-run $a, init hors PID 1 $b, sat-demo --sim-fb $c"; return 1; }
+  echo "embarqué : aucune branche de banc ; init hors PID 1 → 2 (rien fait), --dry-run et --sim-fb refusés (2)"; }
+mkdir -p "$R" && $M --extract "$OUT/initramfs-$P.cpio.gz" "$R.e" $SHAS >/dev/null && rm -rf "$R" && mv "$R.e" "$R"
+[ "$F" = embarque ] && cp "$OUT/sat-init-lab-$P" "$R/init"
+guard embarque embedded
 guard supervision sh "$HERE/test_supervision.sh" "$P" "$OUT"
 echo "CONSTRUCTION OK ($P)"

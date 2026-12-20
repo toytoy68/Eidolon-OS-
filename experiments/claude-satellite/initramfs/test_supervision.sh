@@ -12,7 +12,7 @@ P=$1; O=$2; HERE=$(cd "$(dirname "$0")" && pwd)
 case $P in armv7-d16) CPU="cortex-a9,vfp-d32=off,neon=off";; armv5te) CPU="arm926,vfp=off";; *) exit 2;; esac
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 python3 "$HERE/../demo/make_events.py" --event-size 16 "$W/ev.bin"
-INIT="qemu-arm -cpu $CPU $O/sat-init-$P"; DEMO="/usr/bin/qemu-arm -cpu $CPU $O/sat-demo-$P"
+INIT="qemu-arm -cpu $CPU $O/sat-init-lab-$P"; DEMO="/usr/bin/qemu-arm -cpu $CPU $O/sat-demo-lab-$P"   # variantes de banc
 mkdir "$W/r"; pass=0; fail=0
 chk() { if grep -qE "$2" "$W/$1.log"; then echo "PASS $1 : $3"; pass=$((pass+1)); else echo "FAIL $1 : $3"; sed 's/^/    /' "$W/$1.log"; fail=$((fail+1)); fi; }
 live() { # $1=nom $2=durée avant fermeture de l'écrivain  $3…=options sat-demo

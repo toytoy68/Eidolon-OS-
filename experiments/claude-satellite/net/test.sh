@@ -30,7 +30,7 @@ for n in $PROFILS; do
   $CC $CF -DMBEDTLS_PLATFORM_MEMORY -DSAT_NETD_LAB_DEV_RANDOM_ENV -I"$B/include" -I"$G/net" -I"$UI" -I"$HERE" $NETD_SRC -o "$W/sat-netd-lab-$n"
   # shellcheck disable=SC2086
   $CC $CF -DMBEDTLS_PLATFORM_MEMORY -DSAT_TIME_FLOOR=4102444800LL -I"$B/include" -I"$G/net" -I"$UI" -I"$HERE" $NETD_SRC -o "$W/sat-netd-future-$n"
-  $CC $CF -DSAT_DEMO_NET -I"$UI" -I"$X/hal" -I"$G/net" -I"$HERE" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" \
+  $CC $CF -DSAT_DEMO_NET -DSAT_LAB -I"$UI" -I"$X/hal" -I"$G/net" -I"$HERE" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" \
     "$G/net/sat_net.c" "$HERE/sat_netui.c" "$X/demo/sat_demo.c" -o "$W/sat-demo-net-$n"
   if strings "$W/sat-netd-$n" | grep -q SAT_NETD_LAB_DEV_RANDOM; then echo "ÉCHEC : porte de banc dans sat-netd"; exit 1; fi
   for b in sat-netd sat-demo-net; do

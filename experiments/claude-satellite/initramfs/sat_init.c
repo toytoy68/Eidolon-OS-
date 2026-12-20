@@ -36,8 +36,15 @@
 #include <unistd.h>
 #include <linux/input.h>
 
+/* SAT_LAB : --dry-run / --supervise-test (banc hors PID 1). Absents de
+ * l'image : dry vaut la constante 0 et ces branches disparaissent. */
+#ifdef SAT_LAB
 static int dry;
 static char root[256] = "";
+#else
+enum { dry = 0 };
+static const char root[] = "";
+#endif
 
 static void logf_(const char *fmt, const char *a) {
     char b[256];
@@ -133,6 +140,7 @@ static void demo_ended(int r, int rotation) {
 }
 
 int main(int argc, char **argv) {
+#ifdef SAT_LAB
     if (argc >= 5 && !strcmp(argv[1], "--dry-run") && !strcmp(argv[3], "--supervise-test")) {
         /* banc : exécute RÉELLEMENT PROG ARGS (hors PID 1, aucun montage) puis
          * applique la même décision qu'en service ; la mire reste simulée */
@@ -145,7 +153,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "--dry-run")) { dry = 1; snprintf(root, sizeof root, "%s", argv[2]); }
-    else if (getpid() != 1) { fprintf(stderr, "sat-init : PID 1 seulement (ou --dry-run RACINE)\n"); return 2; }
+#else
+    (void)argc; (void)argv;
+    if (0) {}
+#endif
+    else if (getpid() != 1) { fprintf(stderr, "sat-init : PID 1 seulement\n"); return 2; }
     logf_("Eidolon Satellite — image RAM de démonstration (%s)", "aucune écriture de stockage");
     mount_virtual();
     Opts o = {0};

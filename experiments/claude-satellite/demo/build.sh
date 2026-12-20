@@ -13,12 +13,12 @@ GATE="python3 $HERE/../neon-gate/isa_gate.py"
 mkdir -p "$OUT"
 SRC="$UI/panel.c $HAL/sat_hal.c $HAL/sat_hal_linux.c $HERE/sat_demo.c"
 CF="-O2 -std=c99 -Wall -Wextra -Wpedantic -Werror -I$UI -I$HAL"
-cc $CF -fsanitize=address,undefined -fno-sanitize-recover=all $SRC -o "$OUT/sat-demo-host"
+cc $CF -DSAT_LAB -fsanitize=address,undefined -fno-sanitize-recover=all $SRC -o "$OUT/sat-demo-host"
 for prof in armv5te:arm-linux-gnueabi armv7-d16:arm-linux-gnueabihf; do
   name=${prof%%:*}; triple=${prof#*:}
   U="$OUT/uapi-$name"; rm -rf "$U"; mkdir -p "$U"
   for d in linux asm asm-generic; do cp -r "/usr/$triple/include/$d" "$U/"; done
-  "$S/$name/bin/musl-cc" $CF -isystem "$U" $SRC -o "$OUT/sat-demo-$name"
+  "$S/$name/bin/musl-cc" $CF -DSAT_LAB -isystem "$U" $SRC -o "$OUT/sat-demo-$name"
 done
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 $GATE --profile tegra2 "$OUT/sat-demo-armv7-d16"

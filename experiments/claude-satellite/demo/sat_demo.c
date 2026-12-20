@@ -46,10 +46,20 @@ static uint64_t mono_us(void) {
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
+/* SAT_LAB : modes de banc (framebuffer simulé, rejeu, écriture PPM, --seconds).
+ * Absents des binaires embarqués : la constante LAB = 0 supprime ces branches
+ * et les options correspondantes sont refusées (revue GPT 7894346611). */
+#ifdef SAT_LAB
+#define LAB 1
+#else
+#define LAB 0
+#endif
 static int usage(void) {
     fprintf(stderr, "usage : sat-demo --fb /dev/fbN --input /dev/input/eventN [options]\n"
+#ifdef SAT_LAB
                     "        sat-demo --sim-fb LxH:BPP:ROT --events F --out F.ppm [options]\n"
                     "        sat-demo --sim-fb LxH:BPP:ROT --input FIFO [--out F.ppm] [options]   (banc)\n"
+#endif
                     "codes : 0 arrêt demandé ; 2 usage ; 3 périphérique absent ; 4 périphérique perdu\n");
     return 2;
 }
@@ -77,12 +87,16 @@ int main(int argc, char **argv) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--fb") && v) fb_path = argv[++i];
         else if (!strcmp(a, "--input") && v) in_path = argv[++i];
+#ifdef SAT_LAB
         else if (!strcmp(a, "--sim-fb") && v) sim = argv[++i];
         else if (!strcmp(a, "--events") && v) events = argv[++i];
         else if (!strcmp(a, "--out") && v) out = argv[++i];
+#endif
         else if (!strcmp(a, "--rotation") && v) rotation = atoi(argv[++i]);
         else if (!strcmp(a, "--clock") && v) clk = argv[++i];
+#ifdef SAT_LAB
         else if (!strcmp(a, "--seconds") && v) seconds = atoi(argv[++i]);
+#endif
         else if (!strcmp(a, "--pressure-min") && v) cal.pressure_min = atoi(argv[++i]);
         else if (!strcmp(a, "--swap-xy")) cal.swap_xy = 1;
         else if (!strcmp(a, "--invert-x")) cal.invert_x = 1;
@@ -98,7 +112,7 @@ int main(int argc, char **argv) {
 #endif
         else return usage();
     }
-    int simulate = sim != NULL;
+    const int simulate = LAB && sim != NULL;
     /* --sim-fb + --input FIFO : banc « temps réel » (poll, perte du périphérique)
      * sans ioctl evdev ; --sim-fb + --events + --out : rejeu déterministe. */
     int live_sim = simulate && in_path;
