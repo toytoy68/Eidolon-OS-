@@ -84,6 +84,7 @@ int main(int argc, char **argv) {
     int net = 0;
 #ifdef SAT_LAB
     const char *lab_chat = NULL;   /* banc : question posée dès WELCOME (chat + visuels, données fictives) */
+    int lab_replay = 0;            /* banc SYNTHÉTIQUE seulement : reposer une question perdue ; défaut : jamais */
 #endif
 #endif
     for (int i = 1; i < argc; i++) {
@@ -114,6 +115,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--net-setup-ms") && v) ncfg.setup_ms = (unsigned)atoi(argv[++i]);
 #ifdef SAT_LAB
         else if (!strcmp(a, "--lab-chat") && v) lab_chat = argv[++i];
+        else if (!strcmp(a, "--lab-chat-replay-synthetic")) lab_replay = 1;
 #endif
 #endif
         else return usage();
@@ -211,7 +213,8 @@ int main(int argc, char **argv) {
             memcpy(lab_q[lab_n], q, l); lab_q[lab_n++][l] = 0; q = e ? e + 4 : q + l;
         }
     }
-    int chat_sent = 0, prev_visual = 0; uint64_t chat_t0 = 0; PanelChatPhase prev_phase = st.chat_phase;
+    int chat_sent = 0, prev_visual = 0, first_frag = 0, prev_conn = 0; uint64_t chat_t0 = 0; PanelChatPhase prev_phase = st.chat_phase;
+    if (lab_replay && !lab_chat) return usage();
 #endif
     if (net && satnet_init(&netw, &st, &ncfg)) return 3;
     if (net) { fprintf(stderr, "[sat-demo] réseau actif (travailleur %s, affichage seul)\n", ncfg.worker); }
@@ -313,7 +316,20 @@ int main(int argc, char **argv) {
                         }
                         prev_phase = st.chat_phase; dirty = 1;
                     }
-                    if (!st.connected && chat_sent && st.chat_phase != CHAT_BUSY && st.chat_phase != CHAT_DONE) chat_sent = 0;   /* reposer après reconnexion */
+                    /* premier fragment raster accepté : événement UNIQUE (ni journal ni redessin par fragment) */
+                    if (st.image_loading && st.image_received > 0 && !first_frag) {
+                        first_frag = 1;
+                        fprintf(stderr, "[sat-demo] premier fragment accepté (%zu/%u pixels)\n", (size_t)st.image_received, st.image_width * st.image_height);
+                    }
+                    if (prev_conn && !st.connected)   /* état du visuel juste après la perte (sat_client_close est déjà passé) */
+                        fprintf(stderr, "[sat-demo] perte : pixels %zu/%u, chargement %d, visuel %d, phase %d\n", (size_t)st.image_received,
+                                st.image_width * st.image_height, st.image_loading, st.chat_visual, (int)st.chat_phase);
+                    prev_conn = st.connected;
+                    /* question perdue : JAMAIS reposée par défaut (une réponse perdue peut être enregistrée par le Core) */
+                    if (lab_replay && !st.connected && chat_sent && st.chat_phase != CHAT_BUSY && st.chat_phase != CHAT_DONE) {
+                        chat_sent = 0; first_frag = 0;
+                        fprintf(stderr, "[sat-demo] rejeu SYNTHÉTIQUE explicite : la question sera reposée\n");
+                    }
                 }
 #endif
             }

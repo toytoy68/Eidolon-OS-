@@ -17,8 +17,9 @@
 int __real_fcntl(int fd, int cmd, ...);
 int __real_pipe2(int p[2], int flags);
 static int fail_setfl, fail_pipe2;
-int __wrap_fcntl(int fd, int cmd, ...) {
-    va_list ap; va_start(ap, cmd); long a = va_arg(ap, long); va_end(ap);
+int __wrap_fcntl(int fd, int cmd, ...) {   /* troisième argument seulement pour les commandes qui en ont un */
+    if (cmd == F_GETFL || cmd == F_GETFD) return __real_fcntl(fd, cmd);
+    va_list ap; va_start(ap, cmd); int a = va_arg(ap, int); va_end(ap);
     if (fail_setfl && cmd == F_SETFL) { errno = EINVAL; return -1; }
     return __real_fcntl(fd, cmd, a);
 }
@@ -53,7 +54,43 @@ static void put_auth(SatNet *n, int fd) {
 }
 static void drain(SatNet *n) { for (int i = 0; i < 200 && n->nz; i++) { reap(n); usleep(5000); } assert(!n->nz); }
 
-int main(void) {
+/* faux travailleur RÉEL (même binaire, après exec) : vérifie que fd 3 et 4 sont
+ * présents et qu'aucun autre descripteur 5..63 n'a été transmis, puis AUTH_OK */
+static int fake_worker(char **argv) {
+    if (fcntl(3, F_GETFD) < 0 || fcntl(4, F_GETFD) < 0) { fputs("fd 3/4 absent après exec\n", stderr); return 9; }
+    for (int fd = 5; fd < 64; fd++) if (fcntl(fd, F_GETFD) >= 0) { fprintf(stderr, "fd %d transmis à tort\n", fd); return 10; }
+    uint8_t r[SAT_IPC_REC]; sat_ipc_pack(r, SAT_IPC_AUTH_OK, (uint16_t)atoi(argv[2]), NULL, 0);
+    if (write(4, r, sizeof r) != SAT_IPC_REC) return 11;
+    for (;;) pause();
+}
+static void t6(const char *label, int occupy3, int occupy4) {
+    const char *w = getenv("TNU_WORKER");   /* banc ARM : enveloppe qemu ; hôte : /proc/self/exe */
+    SatNetCfg c = cfg; c.worker = w ? w : "/proc/self/exe";
+    int saved[2] = {dup(3), dup(4)};      /* conserver ce qui occupait 3/4 (p. ex. qemu, ASan) */
+    close(3); close(4);
+    int o3 = occupy3 ? open("/dev/null", O_RDONLY) : -1, o4 = -1;
+    if (occupy3) assert(o3 == 3);
+    if (occupy4) { if (!occupy3) assert(open("/dev/null", O_RDONLY) == 3); o4 = open("/dev/null", O_RDONLY); assert(o4 == 4); }
+    SatNet n; assert(!satnet_init(&n, &st, &c));
+    uint64_t t0 = st.now_ms + 10;          /* horloge du panneau monotone d'un test à l'autre */
+    satnet_step(&n, t0, 0);
+    assert(n.state == SATNET_SPAWNED);
+    for (int i = 0; i < 400 && n.state == SATNET_SPAWNED; i++) {   /* temps simulé : 1 ms par tour, délai d'auth. 1,5 s */
+        struct pollfd p = {n.rfd, POLLIN, 0}; poll(&p, 1, 25);
+        panel_tick(&st, t0 + (uint64_t)i); satnet_step(&n, t0 + (uint64_t)i, p.revents);
+    }
+    int good = n.auths == 1 && n.failures == 0 && n.state == SATNET_AUTH;
+    satnet_shutdown(&n);
+    if (occupy3) close(3);
+    if (occupy4) { close(4); if (!occupy3) close(3); }
+    if (saved[0] >= 0) { dup2(saved[0], 3); close(saved[0]); }
+    if (saved[1] >= 0) { dup2(saved[1], 4); close(saved[1]); }
+    if (!good) { printf("FAIL T6 %s : auths %u échecs %u état %d (%s)\n", label, n.auths, n.failures, n.state, n.last_reason ? n.last_reason : ""); exit(1); }
+    printf("PASS T6 : vrai exec, %s → canal 3/4 présent après exec, aucun autre fd transmis, AUTH_OK reçu\n", label);
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "--session")) return fake_worker(argv);   /* lancé par satnet comme un travailleur */
     panel_init(&st, 0);
     /* T0 témoin : même scénario avec SIGPIPE remis par défaut → l'UI meurt (signal 13) ;
      * prouve que T1 détecte bien le défaut signalé par GPT */
@@ -140,6 +177,10 @@ int main(void) {
         satnet_shutdown(&n);
         puts("PASS T5 : file de récolte pleine → aucun lancement ; après récolte → lancement");
     }
-    puts("RÉSUMÉ superviseur : 6/6 (témoin compris)");
+    /* T6 : FD 3 et 4 libres (pipe2 rend down[0]=3, up[1] peut valoir 4), puis occupés */
+    t6("fd 3 et 4 libres au lancement", 0, 0);
+    t6("fd 3 occupé, 4 libre", 1, 0);
+    t6("fd 3 et 4 occupés", 1, 1);
+    puts("RÉSUMÉ superviseur : 9/9 (témoin compris)");
     return 0;
 }

@@ -97,7 +97,15 @@ static void spawn(SatNet *n, uint64_t now) {
     pid_t p = fork();
     if (p < 0) { closep(down, up); fail(n, now, "fork"); return; }
     if (p == 0) {   /* enfant : uniquement des appels sûrs après fork */
-        if (dup2(down[0], SAT_IPC_FD_IN) < 0 || dup2(up[1], SAT_IPC_FD_OUT) < 0) _exit(127);
+        /* Revue GPT 7895640894 : une source peut DÉJÀ valoir 3 ou 4 (fd libres
+         * au lancement) ; dup2(3,3) ne retire pas FD_CLOEXEC et le canal
+         * disparaîtrait à exec. Copies d'abord hors de la plage 0..9 (aucune
+         * collision possible), puis dup2 vers 3 et 4, FD_CLOEXEC retiré et
+         * VÉRIFIÉ, et tout le reste fermé : rien d'autre n'est transmis. */
+        int in = fcntl(down[0], F_DUPFD, 10), out = fcntl(up[1], F_DUPFD, 10);
+        if (in < 0 || out < 0 || dup2(in, SAT_IPC_FD_IN) != SAT_IPC_FD_IN || dup2(out, SAT_IPC_FD_OUT) != SAT_IPC_FD_OUT) _exit(127);
+        if (fcntl(SAT_IPC_FD_IN, F_SETFD, 0) || fcntl(SAT_IPC_FD_OUT, F_SETFD, 0) ||
+            fcntl(SAT_IPC_FD_IN, F_GETFD) != 0 || fcntl(SAT_IPC_FD_OUT, F_GETFD) != 0) _exit(127);
         for (int fd = 5; fd < 1024; fd++) close(fd);
         signal(SIGPIPE, SIG_DFL);   /* le travailleur gère lui-même SIGPIPE */
         /* tablettes mono-cœur (Archos, Tegra 2 chargé) : la crypto du travailleur

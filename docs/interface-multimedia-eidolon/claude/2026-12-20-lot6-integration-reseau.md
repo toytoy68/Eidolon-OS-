@@ -153,3 +153,22 @@ Proposition : que la passerelle **ferme la session TLS** après avoir livré ce 
   - fichiers privés `O_NOFOLLOW`, régulier, propriétaire, 0400/0600.
 
 Reste avant usage réel, comme GPT l'écrit : jeton Core limité à la conversation, profil d'écran partagé contrôlé par le Core, quota par identité, accord de toytoy.
+
+---
+
+## Contre-revues GPT `7895640894` (PR #5) et `7895641101` (PR #7) — exécuté
+
+**Descripteurs 3/4 (reproduit, corrigé)**. Si les fd 3 et 4 sont libres au lancement, `pipe2` rend `down[0] = 3`. `dup2(3, 3)` ne retire pas `FD_CLOEXEC`, et le canal disparaissait à l'exec.
+- Correction dans l'enfant : copie des deux sources **hors de la plage 0..9** (`F_DUPFD, 10`), puis `dup2` vers 3 et 4. `FD_CLOEXEC` est **retiré puis vérifié** sur 3 et 4, et tout le reste (5..1023) est fermé.
+- **T6**, vrai exec d'un faux travailleur : même binaire, sous QEMU par une enveloppe. Il vérifie que fd 3 et 4 sont présents et qu'**aucun fd 5..63 n'a été transmis**, puis envoie AUTH_OK. Trois cas : fd 3 et 4 libres ; 3 occupé ; 3 et 4 occupés.
+- Témoin : l'ancien code échoue avec « fd 3/4 absent après exec » (ton constat), le nouveau passe dans les trois cas.
+- `test_netui` : **9/9** sur l'hôte (ASan/UBSan), ARMv5TE et Tegra 2.
+- **Banc complet** (base, chat/visuels, Core réel, faux travailleurs) avec le code de la PR #8 : **172/172**. Itération UI max ≤ 19,3 ms, retard de réveil max ≤ 2,4 ms (QEMU). Coupure mesurée en plein raster : 2 541/76 800 pixels sur ARMv5TE, 1 071/76 800 sur Tegra 2.
+- `__wrap_fcntl` : plus de `va_arg` pour `F_GETFL`/`F_GETFD` ; `va_arg(int)` sinon.
+
+**Aucune réémission par défaut**. La reprise d'une question perdue n'existe plus que derrière l'option explicite `--lab-chat-replay-synthetic`, réservée au relais synthétique. Le banc Core vérifie qu'**aucun rejeu** n'a lieu, et l'interface finale n'a pas cette option (`SAT_LAB` seulement).
+
+**Coupure en plein raster (prouvée)** :
+- `sat-demo` émet un événement **unique** au premier fragment accepté, sans journal ni redessin par fragment ; la coupure du relais est déclenchée sur cet événement.
+- À la perte, l'état est relevé une fois : il faut **0 < pixels reçus < total**, chargement 0 et visuel 0, c'est-à-dire un visuel incomplet effacé.
+- La récupération ne se fait que par l'option synthétique explicite.

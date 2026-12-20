@@ -42,7 +42,8 @@ for n in $PROFILS; do
   # tests déterministes du superviseur (SIGPIPE, AUTH_OK tardif, fcntl, pipe2, récolte)
   $CC -std=c99 -O2 -Wall -Wextra -Werror -I"$G/net" -I"$UI" -I"$HERE" "$HERE/test_netui.c" "$G/net/sat_net.c" "$UI/panel.c" \
     -Wl,--wrap=fcntl,--wrap=pipe2 -o "$W/test-netui-$n"
-  if timeout 120 qemu-arm -cpu "$CPU" "$W/test-netui-$n" >"$W/tnu.log" 2>&1; then echo "$n : $(grep RÉSUMÉ "$W/tnu.log")"
+  printf '#!/bin/sh\nexec qemu-arm -cpu %s %s/test-netui-%s "$@"\n' "$CPU" "$W" "$n" >"$W/tnuw-$n.sh"; chmod +x "$W/tnuw-$n.sh"
+  if TNU_WORKER="$W/tnuw-$n.sh" timeout 120 qemu-arm -cpu "$CPU" "$W/test-netui-$n" >"$W/tnu.log" 2>&1; then echo "$n : $(grep RÉSUMÉ "$W/tnu.log")"
   else echo "ÉCHEC test_netui ($n)"; cat "$W/tnu.log"; exit 1; fi
   for v in "" -lab -future; do printf '#!/bin/sh\nexec qemu-arm -cpu %s %s/sat-netd%s-%s "$@"\n' "$CPU" "$W" "$v" "$n" >"$W/netd$v-$n.sh"; chmod +x "$W/netd$v-$n.sh"; done
   printf '#!/bin/sh\nexec env SAT_NETD_LAB_DEV_RANDOM=%s/random.fifo python3 %s/../tls/enosys_getrandom.py qemu-arm -cpu %s %s/sat-netd-lab-%s "$@"\n' \
@@ -188,15 +189,22 @@ VPORT=$(freeport); relay "$VPORT" --chat-lab --visual-lab
   want "$n-chat-raw-max" "pixels 76800/76800" "76 800 pixels, CRC accepté"
   want "$n-chat-raw-max" "échecs 0" "aucun échec de transport"
   # perte PENDANT le transfert maximal : relais tué 0,7 s après la question, relancé 1,5 s plus tard
-  ( for i in $(seq 600); do grep -q "question envoyée" "$n-chat-perte.log" 2>/dev/null && break; sleep 0.05; done
-    sleep 0.7; grep -q "visuel 3 reçu" "$n-chat-perte.log" && echo "TROP TARD" >"cut-$n.flag"; kill $RM
+  # coupure au PREMIER FRAGMENT RASTER accepté (événement unique de sat-demo), pas seulement après la question
+  ( for i in $(seq 1200); do grep -q "premier fragment accepté" "$n-chat-perte.log" 2>/dev/null && break; sleep 0.02; done
+    grep -q "visuel 3 reçu" "$n-chat-perte.log" && echo "TROP TARD" >"cut-$n.flag"; kill $RM
     sleep 1.5; python3 "$HERE/relay_max.py" "$G/relay" --port "$MX" --chat-lab --visual-lab --ca ca.crt --cert eidolon-pi-lab.crt \
       --key eidolon-pi-lab.key --allow-client-sha256 "$ALLOW" >"relay-max2-$n.out" 2>&1 ) & PIDS="$PIDS $!"
-  NOEV=1; PAGE=6; run "$n-chat-perte" $n "${MAX_S:-90}" "$MX" "./netd-$n.sh" --lab-chat "Montre une image détaillée"; common "$n-chat-perte"; NOEV=; PAGE=
+  NOEV=1; PAGE=6; run "$n-chat-perte" $n "${MAX_S:-90}" "$MX" "./netd-$n.sh" --lab-chat "Montre une image détaillée" --lab-chat-replay-synthetic; common "$n-chat-perte"; NOEV=; PAGE=
   if [ -e "cut-$n.flag" ]; then ko "$n-chat-perte : la coupure est arrivée après la fin du transfert" "$n-chat-perte.log"; else ok "$n-chat-perte : coupure pendant le transfert"; fi
   want "$n-chat-perte" "relais fermé|erreur de transport|délai de requête" "perte détectée pendant le transfert"
   want "$n-chat-perte" "authentifiés [2-9]" "reconnexion après la perte"
   want "$n-chat-perte" "chargement 0," "aucun chargement d'image resté bloqué"
+  pr=$(sed -n 's/.*perte : pixels \([0-9]*\)\/\([0-9]*\), chargement \([0-9]\), visuel \([0-9]\).*/\1 \2 \3 \4/p' "$n-chat-perte.log" | head -1)
+  set -- $pr
+  if [ $# -eq 4 ] && [ "$1" -gt 0 ] && [ "$1" -lt "$2" ] && [ "$3" = 0 ] && [ "$4" = 0 ]; then
+    ok "$n-chat-perte : coupure EN PLEIN RASTER ($1/$2 pixels), chargement et visuel incomplet effacés"
+  else ko "$n-chat-perte : état à la perte « $pr » (attendu 0 < reçus < total, chargement 0, visuel 0)" "$n-chat-perte.log"; fi
+  want "$n-chat-perte" "rejeu SYNTHÉTIQUE explicite" "reprise par option explicite de banc synthétique"
   want "$n-chat-perte" "visuel 3 reçu en [0-9]+ ms \(320x240\)" "question reposée et image complète après reconnexion"
   pkill -f "relay_max.py $G/relay --port $MX" 2>/dev/null || true
 done
@@ -220,6 +228,7 @@ if [ -n "${CORE_SRC:-}" ] && [ "$ONLY" != base ]; then
       if grep -q "BILAN.*$bil" "core-$n-$t.out"; then ok "$n-core-$t : Store Core : $(sed -n 's/^BILAN //p' "core-$n-$t.out")"
       else ko "$n-core-$t : bilan Core attendu « $bil »" "core-$n-$t.out"; fi
       want "$n-core-$t" "WELCOME 1, échecs 0" "une seule session TLS, aucun échec de transport (pas de réémission)"
+      if grep -q "rejeu SYNTHÉTIQUE" "$n-core-$t.log"; then ko "$n-core-$t : rejeu actif vers le Core" "$n-core-$t.log"; else ok "$n-core-$t : aucun rejeu de question vers le Core"; fi
       if [ "$t" = coupure ]; then   # constat (pas un échec du banc) : la session reste ouverte mais le chat est bloqué
         echo "  [$n-core-coupure] question 2 après la coupure → $(sed -n 's/.*réponse 2 : \(.\{0,70\}\).*/\1/p' "$n-core-$t.log")"
       fi
