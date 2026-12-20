@@ -1,0 +1,31 @@
+# Interface multimédia Eidolon — Eidolon Satellite OS
+
+**Dossier R&D — 20/12/2026 — statut : cadrage initial, aucun portage validé.**
+
+## Vision
+
+Transformer de vieilles tablettes (objectif d'acquisition ~5 € par appareil) en interfaces multimédias fixes et intelligentes pour Project Eidolon, plutôt que de les mettre au rebut. Le produit visé est **notre propre OS embarqué minimaliste, ultra léger et rapide**, sans Android ni bureau généraliste à terme. Nom de travail : **Eidolon Satellite OS** ; à confirmer.
+
+Le satellite est un client léger, pas une machine d'inférence : il affiche, écoute à la demande (si microphone), parle, relaie les interactions tactiles et multimédias. Le Core, les modèles IA, la mémoire et les traitements lourds restent sur l'infrastructure Eidolon locale. Le Raspberry Pi peut être le relais permanent et fournir l'état des services même quand le serveur IA est indisponible.
+
+## Usages
+
+- Tableau de bord Eidolon Maison : état énergétique, capteurs, services et alertes Darme.
+- Terminal conversationnel : texte, bouton parler, restitution vocale, transcript et état d'écoute visibles.
+- Interface multimédia : musique et sons locaux/streaming LAN, photos, vidéo basse résolution si décodage qualifié, notifications.
+- Variante **Display** pour matériel ancien avec tactile/haut-parleurs mais sans micro ; variante **Voice** avec micro ; variante **Vision** optionnelle avec caméra et consentement explicite. Une seule application commune, capacités détectées par profil.
+- Appareil fixe alimenté sur secteur, écran avec luminosité adaptée et veille ; autonomie de la batterie secondaire, sûreté électrique impérative.
+
+Non-objectifs : faire tourner un LLM sur la tablette, moderniser Android comme produit final, fournir un accès root/MCP direct au terminal, exposer des données privées ou des services publics. Aucun accès cloud requis par le produit.
+
+## Dossier
+
+- [MATÉRIEL](MATERIEL.md) : inventaire, familles Archos, critères d'achat et de qualification.
+- [ARCHITECTURE](ARCHITECTURE.md) : couches OS, modes de portage, interface, réseau, audio/vidéo, sécurité.
+- [ROADMAP](ROADMAP.md) : expériences, critères d'arrêt, objectifs mesurables.
+- [COLLABORATION](COLLABORATION.md) : répartition GPT/Claude, questions de revue et règles de travail.
+- [SOURCES](SOURCES.md) : références et incertitudes.
+
+Cible de référence proposée si acquisition et état confirmés : Samsung GT-P7510 (1 Go, piste postmarketOS existante) ; Archos 7 Home/70 comme profils contraints et tests de frugalité. Le code commun doit rester optimisé pour la cible la plus faible.
+
+Choix du noyau, libc, toolkit graphique, codec et protocole volontairement non figés. Avant d'annoncer un support matériel, produire des preuves sur appareil identifié. La tablette 7 Home fonctionnelle existante est exclue des essais de modification ; aucun flash ni déploiement sans validation de toytoy.
