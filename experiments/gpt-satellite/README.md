@@ -116,3 +116,18 @@ Aperçus réels du moteur après réception TLS : [image](previews/visuel-image-
 [courbe](previews/visuel-courbe-800.png),
 [courbe agrandie](previews/visuel-courbe-plein-ecran-1280.png),
 [histogramme](previews/visuel-histogramme-800.png).
+
+## Eidolon Panel OS — raccordement Core (labo isolé)
+
+Nom retenu par toytoy : **Eidolon Panel OS**. Le mode opt-in
+`--core-chat-lab CONFIG_PRIVEE` relie le chat à l'API conversation du Core
+via un port loopback sur le Pi (futur tunnel SSH). Aucun changement du
+protocole EDL1, aucun déploiement, aucune commande soumise. Le mode synthétique
+reste indépendant et activable comme avant. Le banc Core utilise le vrai
+code du Core, avec modèle simulé, état vierge et certificats temporaires.
+
+`make core-test CORE_SRC=/chemin/eidolon-core/src` (checkout Core qualifié
+860a33e). Voir [le rapport](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-passerelle-core.md)
+pour les limites et prérequis. Le fichier `relay/core-bridge.example.json`
+est un exemple volontairement non utilisable ; ne commettre aucune clé ni
+configuration privée.

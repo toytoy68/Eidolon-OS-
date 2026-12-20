@@ -34,12 +34,13 @@ static int save_ppm(PanelState*s,int w,const char*path,int full){
     free(pixels);return rc;
 }
 int main(int argc,char**argv){
-    if(argc!=8&&argc!=9&&argc!=11&&argc!=12){fprintf(stderr,"usage: %s IP PORT NAME CA CERT KEY SERVER_SPKI_SHA256 [voice|watch|chat|image|detail|chart|bars [800|1280 OUT.ppm [full]]]\n",argv[0]);return 2;}
+    if(argc!=8&&argc!=9&&argc!=11&&argc!=12){fprintf(stderr,"usage: %s IP PORT NAME CA CERT KEY SERVER_SPKI_SHA256 [voice|watch|chat|core|image|detail|chart|bars [800|1280 OUT.ppm [full]]]\n",argv[0]);return 2;}
     char*end;errno=0;long port=strtol(argv[2],&end,10);
     int voice=argc>=9&&!strcmp(argv[8],"voice"),watch=argc>=9&&!strcmp(argv[8],"watch");
     int image=argc>=9&&!strcmp(argv[8],"image"),chart=argc>=9&&!strcmp(argv[8],"chart"),bars=argc>=9&&!strcmp(argv[8],"bars");
     int detail=argc>=9&&!strcmp(argv[8],"detail");
-    int visual=image||detail||chart||bars,chat=(argc>=9&&!strcmp(argv[8],"chat"))||visual;
+    int core=argc>=9&&!strcmp(argv[8],"core");
+    int visual=image||detail||chart||bars,chat=(argc>=9&&!strcmp(argv[8],"chat"))||visual||core;
     if(errno||!*argv[2]||*end||port<1||port>65535||(argc>=9&&!voice&&!watch&&!chat))return 2;
     int width=800;
     if(argc>=11){
@@ -77,7 +78,7 @@ int main(int argc,char**argv){
             if(chat){
                 if(!gesture){
                     state.page=PANEL_CHAT;
-                    const char *prompt=detail?"Montre-moi une image détaillée.":image?"Montre-moi une image de la maison solaire.":chart?"Montre-moi la courbe solaire.":bars?"Montre-moi un histogramme des températures.":"Montre-moi un graphique de l'énergie, s'il te plaît.";
+                    const char *prompt=core?"Bonjour Eidolon, présente-toi.":detail?"Montre-moi une image détaillée.":image?"Montre-moi une image de la maison solaire.":chart?"Montre-moi la courbe solaire.":bars?"Montre-moi un histogramme des températures.":"Montre-moi un graphique de l'énergie, s'il te plaît.";
                     if(panel_chat_edit(&state,prompt))goto done;
                     PanelRect r=panel_chat_send_rect(800,480,state.chat_keyboard);
                     panel_pointer(&state,800,480,r.x+1,r.y+1,PANEL_DOWN,now);
@@ -86,11 +87,11 @@ int main(int argc,char**argv){
                     gesture=1;
                 }
                 if(state.chat_phase==CHAT_DONE){
-                    if(!state.chat_visual||!state.chat_answer_len)goto done;
+                    if((!core&&!state.chat_visual)||!state.chat_answer_len||(core&&state.chat_visual))goto done;
                     printf("chat: %s\n",state.chat_answer);
                     if(image||detail){if(state.chat_visual!=3)goto done;printf("image: %ux%u %zu pixels CRC %08x\n",state.image_width,state.image_height,state.image_received,(unsigned)(state.image_crc^UINT32_MAX));}
                     else if(chart||bars){if(state.chat_visual!=2||state.graph_style!=(unsigned)(bars?2:1))goto done;printf("chart: %u %u %u\n",state.graph_style,state.graph_unit,state.graph_count);}
-                    else{if(state.chat_visual!=1)goto done;printf("visual: %d %d\n",state.chat_solar,state.chat_house);}
+                    else if(!core){if(state.chat_visual!=1)goto done;printf("visual: %d %d\n",state.chat_solar,state.chat_house);}
                     if(argc>=11&&save_ppm(&state,width,argv[10],argc==12))goto done;
                     rc=0;goto done;
                 }
