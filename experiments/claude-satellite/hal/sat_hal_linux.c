@@ -1,0 +1,75 @@
+/* sat_hal_linux.c — liaison des adaptateurs avec /dev/fb* et /dev/input/event*
+ * (Claude, 20/12/2026). Destiné à NOTRE OS sur la tablette : le framebuffer est
+ * ouvert en écriture (affichage uniquement) ; aucun périphérique bloc, aucun
+ * périphérique de capture n'est touché ici. */
+#define _GNU_SOURCE
+#include "sat_hal_linux.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+
+int sat_fbdev_open(const char *path, int rotation, SatFb *fb, size_t *map_len) {
+    struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
+    if (strncmp(path, "/dev/fb", 7) != 0) { errno = EINVAL; return -1; }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -1;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &f)) { close(fd); return -1; }
+    if (f.type != FB_TYPE_PACKED_PIXELS || f.visual != FB_VISUAL_TRUECOLOR) { close(fd); errno = ENOTSUP; return -1; }
+    size_t need = (size_t)f.line_length * v.yres;
+    if (f.smem_len < need) { close(fd); errno = EINVAL; return -1; }
+    void *m = mmap(NULL, f.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) { close(fd); return -1; }
+    memset(fb, 0, sizeof *fb);
+    /* page affichée : décalage yoffset × pas (pas de pan sans vérification) */
+    fb->mem = (uint8_t *)m + (size_t)v.yoffset * f.line_length + (size_t)v.xoffset * (v.bits_per_pixel / 8);
+    fb->xres = (int)v.xres; fb->yres = (int)v.yres; fb->line_length = (int)f.line_length;
+    fb->bpp = (int)v.bits_per_pixel; fb->rotation = rotation;
+    fb->r_off = (int)v.red.offset;   fb->r_len = (int)v.red.length;
+    fb->g_off = (int)v.green.offset; fb->g_len = (int)v.green.length;
+    fb->b_off = (int)v.blue.offset;  fb->b_len = (int)v.blue.length;
+    *map_len = f.smem_len;
+    if (sat_fb_validate(fb)) { munmap(m, f.smem_len); close(fd); errno = ENOTSUP; return -1; }
+    return fd;
+}
+
+/* input_absinfo : 24 octets depuis 2.6.31 (champ resolution), 20 avant. */
+struct sat_absinfo20 { int32_t value, minimum, maximum, fuzz, flat; };
+#define SAT_EVIOCGABS20(abs) _IOR('E', 0x40 + (abs), struct sat_absinfo20)
+
+static int abs_range(int fd, int code, int *lo, int *hi) {
+    struct input_absinfo a; struct sat_absinfo20 o;
+    if (ioctl(fd, EVIOCGABS(code), &a) == 0) { *lo = a.minimum; *hi = a.maximum; return 0; }
+    if (ioctl(fd, SAT_EVIOCGABS20(code), &o) == 0) { *lo = o.minimum; *hi = o.maximum; return 0; }
+    return -1;
+}
+
+int sat_evdev_open(const char *path, SatCalib *c) {
+    if (strncmp(path, "/dev/input/event", 16) != 0) { errno = EINVAL; return -1; }
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int ok = abs_range(fd, ABS_MT_POSITION_X, &c->min_x, &c->max_x) == 0 &&
+             abs_range(fd, ABS_MT_POSITION_Y, &c->min_y, &c->max_y) == 0;
+    if (!ok) ok = abs_range(fd, ABS_X, &c->min_x, &c->max_x) == 0 &&
+                  abs_range(fd, ABS_Y, &c->min_y, &c->max_y) == 0;
+    if (!ok || c->max_x <= c->min_x || c->max_y <= c->min_y) { close(fd); errno = ENOTSUP; return -1; }
+    return fd;   /* pas d'EVIOCGRAB : notre OS est le seul lecteur */
+}
+
+int sat_evdev_read(int fd, SatInput *in, uint64_t now_ms, SatEvent *out, int max) {
+    struct input_event ev[32];
+    int n = 0;
+    for (;;) {
+        ssize_t r = read(fd, ev, sizeof ev);
+        if (r < 0) return (errno == EAGAIN || errno == EINTR) ? n : -1;
+        if (r == 0) return n;
+        if (r % (ssize_t)sizeof ev[0]) { errno = EPROTO; return -1; }   /* taille d'événement inattendue */
+        for (size_t i = 0; i < (size_t)r / sizeof ev[0]; i++)
+            if (n < max && sat_input_feed(in, ev[i].type, ev[i].code, ev[i].value, now_ms, &out[n])) n++;
+        if (n >= max) return n;
+    }
+}
