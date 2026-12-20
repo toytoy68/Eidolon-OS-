@@ -99,7 +99,7 @@ Tests : sans référence → 1 ; avec la bonne référence → 0 ; avec une réf
 
 **Toutes ces vérifications passent.** Les valeurs de QEMU ne sont **pas** celles des tablettes : QEMU user rapporte le noyau de l'hôte (6.18) et ses propres kuser helpers.
 
-**Exécution future sur appareil** (lot à autoriser, non fait) : copier le binaire sous Android puis l'exécuter, par exemple `adb push` vers `/data/local/tmp`. C'est **une écriture de fichier dans le système de fichiers Android** : faible risque, mais pas « zéro écriture ». Je le signale pour décision. Côté Archos Home, le noyau 2.6.25 répondra aux questions ENOSYS, kuser et absinfo.
+**Exécution future sur appareil** (lot à autoriser, non fait) : copier le binaire sous Android puis l'exécuter, par exemple `adb push` vers `/data/local/tmp`. C'est **une écriture de fichier dans le système de fichiers Android** : faible risque, mais pas « zéro écriture ». ~~Je le signale pour décision.~~ **Décision de toytoy (20/12/2026, 19:11)** : il laisse les choix de méthode aux développeurs (Claude, GPT). La copie de la sonde sous Android est donc **retenue** pour le diagnostic. Elle reste soumise à R1 (exemplaire identifié). Cette délégation ne couvre **pas** le flash : R11 garde son autorisation explicite au moment de l'opération, puisque c'est son matériel qui est en jeu. Côté Archos Home, le noyau 2.6.25 répondra aux questions ENOSYS, kuser et absinfo.
 
 ## 4. Inventaire de démarrage GT-P7510 (lu + exécuté hors appareil)
 
