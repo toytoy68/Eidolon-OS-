@@ -25,8 +25,12 @@ for n in armv5te armv7-d16; do
 done
 # l'image ne doit pas contenir la porte de banc
 if strings "$W/edl1-armv7-d16" | grep -q EDL1_LAB_DEV_RANDOM; then echo "FAIL porte de banc dans le binaire"; exit 1; fi
-$GATE --profile tegra2 "$W/edl1-armv7-d16" | tail -1
-$GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/edl1-armv5te" | tail -1
+# gardes sans tube (revue GPT) : code vérifié, puis affichage
+gate() { if "$@" >"$W/gate.log" 2>&1; then tail -1 "$W/gate.log"; else echo "ÉCHEC isa_gate :"; cat "$W/gate.log"; exit 1; fi; }
+gate $GATE --profile tegra2 "$W/edl1-armv7-d16"
+gate $GATE --profile tegra2 "$W/edl1lab-armv7-d16"
+gate $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/edl1-armv5te"
+gate $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/edl1lab-armv5te"
 
 cd "$W"
 o() { openssl "$@" 2>/dev/null; }
@@ -41,6 +45,8 @@ cert tablet-lab clientAuth ""
 cert unapproved clientAuth ""
 ALLOW=$(openssl x509 -in tablet-lab.crt -outform DER | sha256sum | cut -d' ' -f1)
 PIN=$(openssl x509 -in eidolon-pi-lab.crt -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)
+EMPTY=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855   # sha256 d'une entrée vide = étape amont en échec
+for v in "$ALLOW" "$PIN"; do [ ${#v} -eq 64 ] && [ "$v" != "$EMPTY" ] || { echo "ÉCHEC : empreinte de labo non calculée"; exit 1; }; done
 python3 "$G/relay/pi_relay.py" --port 0 --ca ca.crt --cert eidolon-pi-lab.crt --key eidolon-pi-lab.key \
   --allow-client-sha256 "$ALLOW" >relay.out 2>relay.err & RELAY=$!
 for i in $(seq 50); do grep -q "EDL1 LAB TLS 127.0.0.1:" relay.out 2>/dev/null && break; sleep 0.1; done
@@ -72,11 +78,14 @@ def serve(name):
     ctx.verify_mode = ssl.CERT_REQUIRED; ctx.load_verify_locations(f"{w}/ca.crt")
     s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(4)
     print(name, s.getsockname()[1], flush=True)
-    while True:
-        c, _ = s.accept()
+    def one(c):
+        c.settimeout(10)
         try:
             t = ctx.wrap_socket(c, server_side=True); t.recv(64); t.close()
         except Exception: c.close()
+    while True:
+        c, _ = s.accept()
+        threading.Thread(target=one, args=(c,), daemon=True).start()
 names = ["joker", "cnseul", "expire", "futur", "autreca"]
 for n in names: threading.Thread(target=serve, args=(n,), daemon=True).start()
 threading.Event().wait()
@@ -89,7 +98,8 @@ pass=0; fail=0
 # expectm CODE MOTIF DESC CMD… : code ET raison (motif dans la sortie) vérifiés
 expectm() { motif=$2; want=$1; shift 2; expect "$want" "$@"; if ! grep -qE "$motif" log; then
   echo "FAIL raison attendue « $motif » absente"; sed 's/^/      /' log; fail=$((fail+1)); pass=$((pass-1)); fi; }
-expect() { want=$1; desc=$2; shift 2; set +e; "$@" >log 2>&1; got=$?; set -e; cp log "log.$pass.$fail"
+# chaque invocation est bornée à 60 s : un pair muet = échec (124), jamais un banc bloqué
+expect() { want=$1; desc=$2; shift 2; set +e; timeout -k 5 60 "$@" >log 2>&1; got=$?; set -e; cp log "log.$pass.$fail"
   if [ "$got" = "$want" ]; then echo "PASS ($got) $desc"; pass=$((pass+1)); grep -E "^TLS|tas mbedTLS" log | sed 's/^/      /'
   else echo "FAIL attendu $want obtenu $got : $desc"; sed 's/^/      /' log; fail=$((fail+1)); fi; }
 for spec in "armv5te:arm926,vfp=off" "armv7-d16:cortex-a9,vfp-d32=off,neon=off"; do

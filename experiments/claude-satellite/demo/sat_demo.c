@@ -21,6 +21,9 @@
 #include "panel.h"
 #include "sat_hal.h"
 #include "sat_hal_linux.h"
+#ifdef SAT_DEMO_NET
+#include "sat_netui.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -66,6 +69,10 @@ int main(int argc, char **argv) {
     const char *fb_path = NULL, *in_path = NULL, *sim = NULL, *events = NULL, *out = NULL, *clk = NULL;
     int rotation = 0, demo = 0, seconds = 0;
     SatCalib cal; memset(&cal, 0, sizeof cal); cal.move_threshold = 2;
+#ifdef SAT_DEMO_NET
+    SatNetCfg ncfg; memset(&ncfg, 0, sizeof ncfg); ncfg.worker = "/bin/sat-netd"; ncfg.setup_ms = 20000;
+    int net = 0;
+#endif
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
         if (!strcmp(a, "--fb") && v) fb_path = argv[++i];
@@ -81,6 +88,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--invert-x")) cal.invert_x = 1;
         else if (!strcmp(a, "--invert-y")) cal.invert_y = 1;
         else if (!strcmp(a, "--demo-data")) demo = 1;
+#ifdef SAT_DEMO_NET
+        else if (!strcmp(a, "--net") && i + 7 < argc) {   /* IPv4 PORT NOM CA CERT CLÉ SPKI */
+            net = 1; ncfg.ip = argv[++i]; ncfg.port = argv[++i]; ncfg.name = argv[++i];
+            ncfg.ca = argv[++i]; ncfg.cert = argv[++i]; ncfg.key = argv[++i]; ncfg.pin = argv[++i];
+        }
+        else if (!strcmp(a, "--net-worker") && v) ncfg.worker = argv[++i];
+        else if (!strcmp(a, "--net-setup-ms") && v) ncfg.setup_ms = (unsigned)atoi(argv[++i]);
+#endif
         else return usage();
     }
     int simulate = sim != NULL;
@@ -88,6 +103,10 @@ int main(int argc, char **argv) {
      * sans ioctl evdev ; --sim-fb + --events + --out : rejeu déterministe. */
     int live_sim = simulate && in_path;
     if (simulate ? fb_path || (live_sim ? events != NULL : !(events && out)) : !(fb_path && in_path)) return usage();
+#ifdef SAT_DEMO_NET
+    /* réseau : boucle temps réel seulement, jamais avec des données synthétiques */
+    if (net && ((simulate && !live_sim) || demo || ncfg.setup_ms < 100 || ncfg.setup_ms > 120000)) return usage();
+#endif
 
     /* ---------- écran ---------- */
     SatFb fb; size_t map_len = 0; void *map_base = NULL; int fbfd = -1; uint8_t *simmem = NULL;
@@ -146,7 +165,15 @@ int main(int argc, char **argv) {
     /* ---------- état de l'interface ---------- */
     int replay = simulate && !live_sim;
     uint64_t t0 = replay ? 1000 : mono_ms(), now = t0;
-    PanelState st; panel_init(&st, 1); panel_tick(&st, now);
+    int voice = 1;
+#ifdef SAT_DEMO_NET
+    if (net) voice = 0;   /* premier essai réseau : affichage seul, aucune capacité vocale annoncée */
+#endif
+    PanelState st; panel_init(&st, voice); panel_tick(&st, now);
+#ifdef SAT_DEMO_NET
+    SatNet netw;
+    if (net) { satnet_init(&netw, &st, &ncfg); fprintf(stderr, "[sat-demo] réseau actif (travailleur %s, affichage seul)\n", ncfg.worker); }
+#endif
     if (demo) {   /* données SYNTHÉTIQUES, affichées comme telles par le moteur */
         panel_connect(&st, 1);
         panel_snapshot(&st, 1440, 350, 68, 0);
@@ -162,6 +189,8 @@ int main(int argc, char **argv) {
     Stats stx = {0};
     uint64_t last_draw = 0;
     int dirty = 1, eof = 0, lost = 0;
+    /* mesure de fluidité : durée de chaque itération (hors attente) et retard de réveil */
+    uint64_t it_n = 0, it_max = 0, it_sum = 0, late_max = 0, it_over50 = 0, t_wake = 0;
     while (!stop) {
         SatEvent ev[16]; int n;
         if (replay) {
@@ -177,8 +206,22 @@ int main(int argc, char **argv) {
             now += 20;
         } else {
             /* gestes déjà en file : ne pas attendre le noyau (timeout 0) */
-            struct pollfd p = { evfd, POLLIN, 0 };
-            int pr = poll(&p, 1, sat_input_pending(&in) ? 0 : 100);
+            struct pollfd pf[2] = {{ evfd, POLLIN, 0 }, { -1, POLLIN, 0 }};
+            int tmo = sat_input_pending(&in) ? 0 : 100;
+#ifdef SAT_DEMO_NET
+            if (net) { pf[1].fd = satnet_fd(&netw); int nt = satnet_timeout(&netw, mono_ms()); if (nt < tmo) tmo = nt; }
+#endif
+            if (t_wake) {   /* fin d'itération précédente */
+                uint64_t w = mono_us() - t_wake;
+                it_n++; it_sum += w; if (w > it_max) it_max = w; if (w > 50000) it_over50++;
+            }
+            uint64_t t_poll = mono_us();
+            int pr = poll(pf, 2, tmo);
+            t_wake = mono_us();
+            if (pr == 0 && t_wake - t_poll > (uint64_t)tmo * 1000u && t_wake - t_poll - (uint64_t)tmo * 1000u > late_max)
+                late_max = t_wake - t_poll - (uint64_t)tmo * 1000u;
+            struct pollfd p = pf[0];
+            if (pf[0].revents) pr = 1; else pr = pr > 0 ? 0 : pr;
             now = mono_ms();
             if (pr < 0 && errno != EINTR) { lost = 1; fprintf(stderr, "poll : %s\n", strerror(errno)); break; }
             if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {   /* périphérique perdu */
@@ -194,6 +237,16 @@ int main(int argc, char **argv) {
                 }
             }
             if (seconds > 0 && now - t0 >= (uint64_t)seconds * 1000u) break;
+            for (int i = 0; i < n; i++) { panel_pointer(&st, lw, lh, ev[i].x, ev[i].y, map(ev[i].type), now); dirty = 1; }
+            n = 0;
+#ifdef SAT_DEMO_NET
+            /* réseau APRÈS le tactile : un échec réseau ne retarde jamais une annulation */
+            if (net) {
+                int was = st.connected, ws = st.has_snapshot;
+                satnet_step(&netw, now, pf[1].revents);
+                if (st.connected != was || st.has_snapshot != ws) dirty = 1;
+            }
+#endif
         }
         for (int i = 0; i < n; i++) { panel_pointer(&st, lw, lh, ev[i].x, ev[i].y, map(ev[i].type), now); dirty = 1; }
         panel_tick(&st, now);
@@ -218,6 +271,14 @@ int main(int argc, char **argv) {
         if (!panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
     }
     stats_print(&stx, "fin");
+    if (it_n) fprintf(stderr, "[sat-demo] boucle UI : %llu itérations, travail moyen %.2f ms, max %.2f ms, >50 ms : %llu, retard de réveil max %.2f ms\n",
+                      (unsigned long long)it_n, it_sum / 1000.0 / it_n, it_max / 1000.0, (unsigned long long)it_over50, late_max / 1000.0);
+#ifdef SAT_DEMO_NET
+    if (net) {
+        fprintf(stderr, "[sat-demo] réseau : connecté %d, instantané %d, horloge %d\n", st.connected, netw.client.have_snapshot, netw.client.have_clock);
+        satnet_shutdown(&netw);
+    }
+#endif
     fprintf(stderr, "[sat-demo] page finale %d appui %d%s\n", (int)st.page, st.pressing, lost ? " (périphérique perdu)" : "");
 
     if (simulate && out) {   /* image du framebuffer simulé, tel qu'il serait affiché */
