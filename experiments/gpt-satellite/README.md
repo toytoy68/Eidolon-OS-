@@ -89,3 +89,16 @@ Voir [contrat v1, qualification et plan Raspberry Pi](../../docs/interface-multi
 - `make test` : moteur, cœur réseau portable et tests relais Python, sans OpenSSL côté cœur.
 - `make tls-test` : banc **hôte** réel C ↔ relais Python sur TCP loopback et TLS 1.3 mutuel, CA et certificats privés temporaires ; nécessite Python 3, données de fuseaux, OpenSSL avec ses en-têtes et pkg-config.
 - `relay/pi_relay.py` est le futur relais lab du Pi ; aucune API métier, aucune capture, aucune installation système. Le backend OpenSSL est uniquement le backend de qualification hôte. Portage embarqué à qualifier avec Claude, pas de fallback non chiffré.
+
+## Chat natif et visuels (laboratoire)
+
+Le bouton **Chat** propose un clavier tactile AZERTY et un dernier échange
+en RAM, avec un encart graphique natif. Extension EDL1 facultative : texte
+UTF-8 fragmenté, réponse par polling et graphique de deux puissances.
+Le mode chat est désactivé par défaut ; le banc TLS active explicitement
+`--chat-lab` et le mode `chat` du client hôte. **Tout est fictif** :
+aucun appel à Eidolon Core, aucune installation sur le Raspberry Pi.
+Voir [le rapport](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-chat-natif.md).
+
+Aperçus générés par le moteur : [800×480](previews/chat-800.png),
+[clavier](previews/chat-keyboard-800.png), [1280×800](previews/chat-1280.png).
