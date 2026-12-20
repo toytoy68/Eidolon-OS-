@@ -47,6 +47,22 @@ Pour régénérer les captures et les GIF sur le PC hôte : `make && python3 too
 - Gestes locaux uniquement ; les répétitions d'un même appui ne basculent pas les choix (un relâchement est exigé). La connexion ne change ni la pièce ni les préférences. Une déconnexion conserve les dernières valeurs avec marquage, jamais comme fraîches après reconnexion.
 - Aucun recours à libm ni aux flottants pour le cadran : table trigonométrique entière de 60 positions. Optimiser ensuite le rafraîchissement par zones, 1 Hz pour la trotteuse, sans GPU. Mode veille/luminosité à ajouter.
 
+## Contrat tactile (révision après contre-revue)
+
+`panel_pointer(s,w,h,x,y,event,now_ms)` reçoit désormais un événement explicite :
+- `PANEL_DOWN` une seule fois après contact neuf ; même hors écran, le contact est verrouillé jusqu'au relâchement.
+- `PANEL_MOVE` pour tout déplacement : ne déclenche jamais une action, ne change pas de page et ne modifie aucun widget. Si un appui vocal quitte la zone PTT, il est annulé ; rentrer à nouveau n'autorise pas de reprise.
+- `PANEL_UP` uniquement lorsque **tous** les contacts sont relâchés, même hors écran. Coordonnées ignorées.
+- `PANEL_CANCEL` (multitouch, perte d'événements, mise en veille, rotation ou géométrie modifiée, erreur de calibration) annule le PTT et bloque toute activation jusqu'à un `PANEL_UP` confirmant l'absence de contact. L'adaptateur doit resynchroniser l'état physique après perte d'événements, et ne jamais synthétiser de UP présumé.
+
+Tous les appels reçoivent le temps monotone, en millisecondes, **lu au moment de distribuer l'événement**, dans la même base que `panel_tick`. Le moteur met lui-même son temps à jour lors de chaque événement. Aucune heure civile réseau pour la limite PTT de 15 s. Un timestamp régressif, un événement invalide ou un faux DOWN répété annule le PTT par précaution. Le tick de sécurité doit rester actif même entre les rendus ; annuler le PTT avant de suspendre l'écran. Ne pas traiter des événements physiques anciens accumulés comme un nouvel appui.
+
+L'adaptateur de Claude reste responsable du format fbdev, stride, orientation et calibration. Pour cette révision, le moteur accepte toujours uniquement 800×480 et 1280×800 ; une taille inattendue doit être refusée, et qualifiée ensuite plutôt que déformée arbitrairement. Le PTT est seulement un état de simulation : un futur module audio devra appliquer ses propres garde-fous en plus.
+
+Police : table de points de code générée avec les masques de glyphes. Un caractère UTF-8 valide non pris en charge produit un seul « ? » ; un octet invalide progresse sans débordement. `make test` vérifie la couverture de toutes les chaînes C pour les polices de texte et des formats numériques dans les polices spécialisées ; pas de dépendance à Pillow en CI.
+
+[Capture du bouton enfoncé corrigé](previews/voix-appui-800.png).
+
 ## Protocole labo
 
 TCP sur 127.0.0.1 uniquement, longueur big endian 32 bits suivie d'un objet JSON UTF-8 (1 à 16 384 octets). Une requête en cours par session, champs stricts, compteurs monotones, identifiant de session aléatoire **non authentifiant** ; erreur de validation = fermeture. Les valeurs sont déterministes, synthétiques.

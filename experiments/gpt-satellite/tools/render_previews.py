@@ -12,6 +12,7 @@ def frame(w=800,h=480,page=0,online=1,solar=1440,house=350,battery=68,alerts=0,m
     return Image.open(io.BytesIO(data)).convert('RGB')
 frame(ms=1000).save(output/'maison-800.png',optimize=True)
 frame(w=1280,h=800,page=1,ms=1000).save(output/'voix-1280.png',optimize=True)
+frame(page=1,ptt=1).save(output/'voix-appui-800.png',optimize=True)
 frame(page=2).save(output/'medias-800.png',optimize=True)
 frame(page=3,online=0).save(output/'etat-800.png',optimize=True)
 frames=[]

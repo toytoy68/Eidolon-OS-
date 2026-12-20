@@ -1,10 +1,11 @@
 #include "../ui/panel.h"
+#include "../ui/glyph_lookup.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static void tap(PanelState*s,int w,int h,PanelRect r){
-    panel_pointer(s,w,h,r.x+r.w/2,r.y+r.h/2,1);panel_pointer(s,w,h,r.x+r.w/2,r.y+r.h/2,0);
+    panel_pointer(s,w,h,r.x+r.w/2,r.y+r.h/2,PANEL_DOWN,s->now_ms);panel_pointer(s,w,h,r.x+r.w/2,r.y+r.h/2,PANEL_UP,s->now_ms);
 }
 static void check_clock(void){
     PanelState s;PanelClock c;panel_init(&s,1);
@@ -17,6 +18,78 @@ static void check_clock(void){
     panel_tick(&s,2000);assert(panel_clock_read(&s,&c)==0&&c.day==1&&c.month==1&&c.year==2027);
     panel_connect(&s,0);assert(panel_clock_read(&s,&c)==0); /* no network dependency */
     panel_tick(&s,172801000);assert(panel_clock_read(&s,&c)==-1);
+}
+static void check_glyphs(void){
+    const unsigned char known[]={0xc3,0xa2,'A',0}; /* â */
+    const unsigned char unknown[]={0xe2,0x98,0x83,0xf0,0x9f,0x98,0x80,'B',0};
+    const unsigned char truncated[]={0xf0,0x9f,0};
+    const unsigned char invalid[]={0xed,0xa0,0x80,'C',0}; /* surrogate */
+    const unsigned char *p=known;
+    int g=glyph_index(&p);assert(font_codepoints[g]==226&&p==known+2);
+    assert(glyph_index(&p)=='A'-32&&!*p);
+    p=unknown;assert(glyph_index(&p)=='?'-32&&p==unknown+3);
+    assert(glyph_index(&p)=='?'-32&&p==unknown+7);
+    assert(glyph_index(&p)=='B'-32&&!*p);
+    p=truncated;assert(glyph_index(&p)=='?'-32&&p==truncated+1);
+    assert(glyph_index(&p)=='?'-32&&!*p);
+    p=invalid;assert(glyph_index(&p)=='?'-32&&p==invalid+1);
+    assert(glyph_index(&p)=='?'-32&&glyph_index(&p)=='?'-32&&glyph_index(&p)=='C'-32&&!*p);
+}
+static void check_input(int w,int h){
+    PanelState s;panel_init(&s,1);panel_connect(&s,1);
+    s.page=PANEL_VOICE;
+    PanelRect r=panel_ptt_rect(w,h),nav=panel_nav_rect(w,h,PANEL_HOME),other=panel_nav_rect(w,h,PANEL_STATUS);
+    int x=r.x+r.w/2,y=r.y+r.h/2;
+    /* DOWN outside, MOVE inside: no PTT. Including invalid first position. */
+    panel_pointer(&s,w,h,0,0,PANEL_DOWN,100);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,200);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,210);assert(!s.pressing);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,220);
+    panel_pointer(&s,w,h,-1,-1,PANEL_DOWN,300);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,310);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,320);
+    /* Orphan MOVE after lost DOWN: require all-up before rearming. */
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,400);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,410);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,420);
+    /* Navigating along the bar while held changes page only on initial DOWN. */
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,500);assert(s.page==PANEL_HOME);
+    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_MOVE,510);assert(s.page==PANEL_HOME);
+    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_UP,520);assert(s.page==PANEL_HOME);
+    tap(&s,w,h,panel_nav_rect(w,h,PANEL_VOICE));assert(s.page==PANEL_VOICE);
+    /* 20 s without a render tick; timer is anchored to actual DOWN dispatch. */
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,20520);assert(s.pressing&&s.press_deadline_ms==35520);
+    panel_tick(&s,20521);assert(s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,35519);assert(s.pressing);
+    panel_tick(&s,35520);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,35521);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,35522);
+    /* PTT cancels on exit, cannot restart on re-entry. */
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,36000);assert(s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,36010);assert(s.pressing);
+    panel_pointer(&s,w,h,0,0,PANEL_MOVE,36020);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_MOVE,36030);assert(!s.pressing);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,36040);
+    /* Multitouch / lost event CANCEL is not UP. */
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,37000);assert(s.pressing);
+    panel_pointer(&s,w,h,-1,-1,PANEL_CANCEL,37001);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,37002);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,37003);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,38000);assert(s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,38001);assert(!s.pressing); /* duplicate DOWN */
+    panel_pointer(&s,w,h,x,y,PANEL_UP,38002);
+    /* Regressing clock / timestamp fails closed. */
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,39000);assert(s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,38999);assert(!s.pressing&&s.pointer_down);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,39001);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,39002);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,40000);assert(s.pressing);
+    panel_tick(&s,39999);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,40001);
+    panel_pointer(&s,w,h,x,y,(PanelPointerEvent)99,41000);assert(!s.pressing&&s.pointer_down);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,41001);
+    panel_pointer(&s,w,h,x,y,PANEL_DOWN,UINT64_MAX-14999);assert(!s.pressing);
+    panel_pointer(&s,w,h,x,y,PANEL_UP,UINT64_MAX);
 }
 static void check_size(int w,int h){
     int stride=w+3;size_t n=(size_t)stride*h;uint16_t*buf=malloc((n+2)*sizeof *buf);assert(buf);
@@ -40,10 +113,10 @@ static void check_size(int w,int h){
     tap(&s,w,h,panel_widget_rect(w,h,W_BATTERY));assert(s.widgets[ROOM_SALON]==salon);
     tap(&s,w,h,panel_room_rect(w,h,ROOM_CHAMBRE));assert(s.room==ROOM_CHAMBRE);
     PanelRect widget=panel_widget_rect(w,h,W_ALERTS);
-    panel_pointer(&s,w,h,widget.x+1,widget.y+1,1);
-    panel_pointer(&s,w,h,widget.x+1,widget.y+1,1);
+    panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_DOWN,s.now_ms);
+    panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_DOWN,s.now_ms);
     assert(s.widgets[ROOM_CHAMBRE]==(bed^(1u<<W_ALERTS)));
-    panel_pointer(&s,w,h,widget.x+1,widget.y+1,0);
+    panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_UP,s.now_ms);
     assert(s.widgets[ROOM_SALON]==salon);
     assert(panel_set_widgets(&s,ROOM_CHAMBRE,255)==-1&&panel_set_widgets(&s,-1,0)==-1);
     assert(panel_set_widgets(&s,ROOM_CHAMBRE,1u<<W_COUNT)==-1);
@@ -53,18 +126,18 @@ static void check_size(int w,int h){
     assert(panel_set_widgets(&s,ROOM_CHAMBRE,bed)==0);
     tap(&s,w,h,panel_nav_rect(w,h,PANEL_VOICE));assert(s.page==PANEL_VOICE);
     PanelRect r=panel_ptt_rect(w,h);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,1);assert(s.pressing);
-    panel_pointer(&s,w,h,-1,-1,0);assert(!s.pressing);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,1);panel_tick(&s,26000);assert(!s.pressing);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,1);assert(!s.pressing); /* no restart on held pointer */
-    panel_pointer(&s,w,h,r.x+1,r.y+1,0);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,1);assert(s.pressing);panel_connect(&s,0);assert(!s.pressing);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);assert(s.pressing);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(!s.pressing);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);panel_tick(&s,26000);assert(!s.pressing);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);assert(!s.pressing); /* no restart on held pointer */
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_UP,s.now_ms);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);assert(s.pressing);panel_connect(&s,0);assert(!s.pressing);
     assert(s.has_snapshot&&s.room_has[ROOM_SALON]);
     panel_connect(&s,1);assert(!s.has_snapshot&&!s.room_has[ROOM_SALON]);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,1);assert(!s.pressing); /* reconnect requires a new gesture */
-    panel_pointer(&s,w,h,r.x+1,r.y+1,0);
-    s.voice_capable=0;panel_pointer(&s,w,h,r.x+1,r.y+1,1);assert(!s.pressing);
-    panel_pointer(&s,w,h,r.x+1,r.y+1,0);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);assert(!s.pressing); /* reconnect requires a new gesture */
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_UP,s.now_ms);
+    s.voice_capable=0;panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_DOWN,s.now_ms);assert(!s.pressing);
+    panel_pointer(&s,w,h,r.x+1,r.y+1,PANEL_UP,s.now_ms);
     assert(panel_snapshot(&s,1,2,101,0)==-1);assert(s.battery_pct==68);
     for(int i=0;i<6;i++){s.page=(PanelPage)i;assert(!panel_draw(&s,surf));}
     assert(buf[0]==0x1234&&buf[n+1]==0x1234);
@@ -72,4 +145,4 @@ static void check_size(int w,int h){
     assert(panel_draw(&s,(PanelSurface){buf,799,h,stride})==-1);
     free(copy);free(buf);
 }
-int main(void){check_clock();check_size(800,480);check_size(1280,800);puts("panel: deux resolutions, horloge civile, profils, widgets, bornes et PTT OK");}
+int main(void){check_clock();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

@@ -31,7 +31,7 @@ int main(int argc,char**argv){
         time_t now=time(NULL);struct tm *tm=localtime(&now);
         if(tm)panel_set_clock(&st,(PanelClock){tm->tm_year+1900,tm->tm_mon+1,tm->tm_mday,tm->tm_hour,tm->tm_min,tm->tm_sec});
     }
-    if(press){PanelRect r=panel_ptt_rect(w,h);panel_pointer(&st,w,h,r.x+r.w/2,r.y+r.h/2,1);}
+    if(press){PanelRect r=panel_ptt_rect(w,h);panel_pointer(&st,w,h,r.x+r.w/2,r.y+r.h/2,PANEL_DOWN,st.now_ms);}
     uint16_t *pixels=calloc((size_t)w*h,sizeof *pixels);if(!pixels)return 1;
     PanelSurface s={pixels,w,h,w};int ret=panel_draw(&st,s);
     if(ret==0){printf("P6\n%d %d\n255\n",w,h);for(int i=0;i<w*h;i++){uint16_t c=pixels[i];

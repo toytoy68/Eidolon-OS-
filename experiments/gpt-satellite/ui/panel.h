@@ -5,6 +5,7 @@
 
 typedef enum { PANEL_HOME, PANEL_VOICE, PANEL_MEDIA, PANEL_STATUS, PANEL_WELCOME, PANEL_CUSTOMIZE } PanelPage;
 typedef struct { int x,y,w,h; } PanelRect;
+typedef enum { PANEL_DOWN, PANEL_MOVE, PANEL_UP, PANEL_CANCEL } PanelPointerEvent;
 typedef enum { ROOM_SALON, ROOM_CUISINE, ROOM_CHAMBRE, ROOM_BUREAU, ROOM_COUNT } PanelRoom;
 typedef enum { W_SOLAR, W_HOUSE, W_BATTERY, W_ALERTS, W_TEMP, W_HUMIDITY, W_MEDIA, W_REMINDERS, W_COUNT } PanelWidget;
 typedef struct { int year,month,day,hour,minute,second; } PanelClock;
@@ -38,7 +39,12 @@ void panel_init(PanelState *s, int voice_capable);
 void panel_connect(PanelState *s, int connected);
 int panel_snapshot(PanelState *s, int solar_w, int house_w, int battery_pct, int alerts);
 void panel_tick(PanelState *s, uint64_t now_ms);
-void panel_pointer(PanelState *s, int w, int h, int x, int y, int down);
+/* Adapter emits one DOWN per physical gesture, zero or more MOVE, and UP
+ * when ALL contacts are released. CANCEL stops and blocks until a fresh UP.
+ * Coordinates are logical framebuffer pixels; UP/CANCEL ignore x/y.
+ * now_ms: current monotonic milliseconds sampled at dispatch, same as tick. */
+void panel_pointer(PanelState *s, int w, int h, int x, int y, PanelPointerEvent event, uint64_t now_ms);
+/* Stop the simulated PTT without releasing the physical contact latch. */
 void panel_cancel(PanelState *s);
 int panel_draw(const PanelState *s, PanelSurface surf);
 PanelRect panel_ptt_rect(int w, int h);

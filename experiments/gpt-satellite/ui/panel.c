@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "font_data.h"
+#include "glyph_lookup.h"
 #define RGB(r,g,b) ((uint16_t)(((r)>>3)<<11|((g)>>2)<<5|((b)>>3)))
 #define BG RGB(9,17,29)
 #define CARD RGB(19,31,46)
@@ -56,20 +57,15 @@ static void line(PanelSurface s,int x,int y,int x2,int y2,int t,uint16_t c){
     if(!n){box(s,x,y,t,t,c);return;}
     for(int i=0;i<=n;i++)box(s,x+dx*i/n-t/2,y+dy*i/n-t/2,t,t,c);
 }
-static int glyph_index(const unsigned char **p){
-    unsigned c=*(*p)++;
-    if(c>=32&&c<=126)return (int)c-32;
-    if(c==0xc2&&**p==0xb0){(*p)++;return 105;}
-    if(c==0xc3&&**p){unsigned v=*(*p)++;const unsigned char accents[]={0xa9,0xa8,0xaa,0xa0,0xa7,0x89,0xb4,0xbb,0xae,0xb9};
-      for(int i=0;i<10;i++)if(v==accents[i])return 95+i;}
-    return '?' - 32;
+static const Glyph* lookup(const Font*f,int index){
+    const Glyph*g=&f->g[index];return g->advance?g:&f->g['?'-32];
 }
 static int width(const Font*f,const char*t){
-    int w=0;const unsigned char*p=(const unsigned char*)t;while(*p)w+=f->g[glyph_index(&p)].advance;return w;
+    int w=0;const unsigned char*p=(const unsigned char*)t;while(*p)w+=lookup(f,glyph_index(&p))->advance;return w;
 }
 static void text(PanelSurface s,int x,int y,const char*t,const Font*f,uint16_t c,uint16_t bg){
     const unsigned char*p=(const unsigned char*)t;
-    while(*p){const Glyph*g=&f->g[glyph_index(&p)];
+    while(*p){const Glyph*g=lookup(f,glyph_index(&p));
       for(int j=0;j<g->h;j++)for(int i=0;i<g->w;i++){int k=j*g->w+i,a=(f->bits[g->off+k/4]>>(6-2*(k%4)))&3;
         if(a)box(s,x+g->x+i,y+g->y+j,1,1,mix(bg,c,a));}
       x+=g->advance;
@@ -148,14 +144,27 @@ int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     s->solar_w=solar;s->house_w=house;s->battery_pct=batt;s->alerts=alerts;
     s->snapshot_ms=s->now_ms;s->has_snapshot=1;return 0;
 }
-void panel_tick(PanelState*s,uint64_t now){if(now<s->now_ms)return;s->now_ms=now;
+void panel_tick(PanelState*s,uint64_t now){
+    if(now<s->now_ms){panel_cancel(s);return;}s->now_ms=now;
     if(s->pressing&&now>=s->press_deadline_ms)panel_cancel(s);
 }
-void panel_pointer(PanelState*s,int w,int h,int x,int y,int down){
-    if(!down){s->pointer_down=0;panel_cancel(s);return;} /* release anywhere ends local request */
-    if(!valid_size(w,h)||x<0||y<0||x>=w||y>=h){panel_cancel(s);return;}
-    if(s->pointer_down)return;
-    s->pointer_down=1;
+void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,uint64_t now_ms){
+    /* Time must be the current monotonic time at dispatch. A stale/invalid
+     * event is fail-closed and cannot masquerade as a physical release. */
+    if(now_ms<s->now_ms){s->pointer_down=1;panel_cancel(s);return;}
+    panel_tick(s,now_ms);
+    if(event==PANEL_UP){s->pointer_down=0;panel_cancel(s);return;}
+    if(event==PANEL_CANCEL){s->pointer_down=1;panel_cancel(s);return;}
+    int valid=valid_size(w,h)&&x>=0&&y>=0&&x<w&&y<h;
+    if(event==PANEL_MOVE){
+        /* Even an orphan MOVE proves contact may exist. Never arm on MOVE. */
+        s->pointer_down=1;
+        if(!valid||!inside(panel_ptt_rect(w,h),x,y))panel_cancel(s);
+        return;
+    }
+    if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;panel_cancel(s);return;}
+    s->pointer_down=1; /* latch before checking coordinates, even outside screen */
+    if(!valid){panel_cancel(s);return;}
     if((s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)&&inside(panel_edit_rect(w,h),x,y)){
        s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;return;
     }
@@ -170,8 +179,8 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,int down){
        }
     }
     for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){s->page=(PanelPage)i;panel_cancel(s);return;}
-    if(s->page==PANEL_VOICE && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)){
-       s->pressing=1;s->press_deadline_ms=s->now_ms>UINT64_MAX-15000?UINT64_MAX:s->now_ms+15000;
+    if(s->page==PANEL_VOICE && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000){
+       s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
 }
 static void header(PanelSurface s,const PanelState*st){
