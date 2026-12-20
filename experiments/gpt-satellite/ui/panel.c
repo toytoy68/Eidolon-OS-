@@ -59,6 +59,7 @@ static void line(PanelSurface s,int x,int y,int x2,int y2,int t,uint16_t c){
 static int glyph_index(const unsigned char **p){
     unsigned c=*(*p)++;
     if(c>=32&&c<=126)return (int)c-32;
+    if(c==0xc2&&**p==0xb0){(*p)++;return 105;}
     if(c==0xc3&&**p){unsigned v=*(*p)++;const unsigned char accents[]={0xa9,0xa8,0xaa,0xa0,0xa7,0x89,0xb4,0xbb,0xae,0xb9};
       for(int i=0;i<10;i++)if(v==accents[i])return 95+i;}
     return '?' - 32;
@@ -83,15 +84,65 @@ static void icon(PanelSurface s,int kind,int x,int y,uint16_t c,uint16_t bg){
     else if(kind==2){ring(s,x,y,10,2,c,bg);line(s,x-3,y-5,x+5,y,2,c);line(s,x+5,y,x-3,y+5,2,c);line(s,x-3,y+5,x-3,y-5,2,c);}
     else if(kind==3){for(int i=0;i<4;i++)rounded(s,x-8+i*5,y+8-(i+1)*4,3,(i+1)*4,1,c);}
     else if(kind==4){ring(s,x,y,7,2,c,bg);for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)if(i||j)line(s,x+10*i,y+10*j,x+13*i,y+13*j,2,c);}
+    else if(kind==6){ring(s,x,y,10,2,c,bg);line(s,x,y,x,y-6,2,c);line(s,x,y,x+5,y+2,2,c);}
+    else if(kind==7){rounded(s,x-3,y-11,6,16,3,c);disc(s,x,y+7,5,c);line(s,x,y-7,x,y+6,2,bg);}
+    else if(kind==8){line(s,x,y-11,x-7,y+1,2,c);line(s,x,y-11,x+7,y+1,2,c);line(s,x-7,y+1,x-5,y+8,2,c);line(s,x+7,y+1,x+5,y+8,2,c);line(s,x-5,y+8,x+5,y+8,2,c);}
+    else if(kind==9){rounded(s,x-8,y-9,16,18,3,c);box(s,x-6,y-6,12,12,bg);box(s,x-4,y-2,8,2,c);box(s,x-4,y+2,6,2,c);}
     else if(kind==5){rounded(s,x-11,y-6,21,12,3,c);rounded(s,x-9,y-4,17,8,2,bg);box(s,x+10,y-2,3,4,c);box(s,x-7,y-2,9,4,c);}
 }
-PanelRect panel_nav_rect(int w,int h,int i){return physical(w,h,(PanelRect){20+i*192,411,184,50});}
+PanelRect panel_nav_rect(int w,int h,int i){
+    if(i<0||i>4)return (PanelRect){0,0,0,0};
+    int slot=i==PANEL_WELCOME?0:i+1;
+    return physical(w,h,(PanelRect){20+slot*154,411,144,50});
+}
+PanelRect panel_edit_rect(int w,int h){return physical(w,h,(PanelRect){618,75,162,36});}
+PanelRect panel_room_rect(int w,int h,int i){
+    if(i<0||i>=ROOM_COUNT)return (PanelRect){0,0,0,0};
+    return physical(w,h,(PanelRect){20+i*192,135,184,46});
+}
+PanelRect panel_widget_rect(int w,int h,int i){
+    if(i<0||i>=W_COUNT)return (PanelRect){0,0,0,0};
+    return physical(w,h,(PanelRect){20+(i%4)*192,225+(i/4)*75,184,65});
+}
 PanelRect panel_ptt_rect(int w,int h){return physical(w,h,(PanelRect){280,303,240,51});}
+static PanelRect slot_rect(int w,int h,int i){return physical(w,h,(PanelRect){352+(i%2)*218,119+(i/2)*133,210,125});}
 static int inside(PanelRect r,int x,int y){return x>=r.x&&y>=r.y&&x-r.x<r.w&&y-r.y<r.h;}
 static int valid_size(int w,int h){return (w==800&&h==480)||(w==1280&&h==800);}
-void panel_init(PanelState*s,int voice){memset(s,0,sizeof *s);s->voice_capable=!!voice;}
+static unsigned count_bits(unsigned m){unsigned n=0;while(m){n+=m&1u;m>>=1;}return n;}
+int panel_set_room(PanelState*s,int room){if(room<0||room>=ROOM_COUNT)return -1;s->room=(PanelRoom)room;return 0;}
+int panel_set_widgets(PanelState*s,int room,unsigned mask){
+    if(room<0||room>=ROOM_COUNT||mask>>W_COUNT||count_bits(mask)>4)return -1;
+    s->widgets[room]=mask;return 0;
+}
+static int month_days(int y,int m){
+    static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    return days[m-1]+(m==2&&y%4==0&&(y%100!=0||y%400==0));
+}
+int panel_set_clock(PanelState*s,PanelClock c){
+    if(c.year<2000||c.year>2099||c.month<1||c.month>12||c.day<1||
+       c.day>month_days(c.year,c.month)||c.hour<0||c.hour>23||c.minute<0||c.minute>59||c.second<0||c.second>59)return -1;
+    s->clock=c;s->clock_ms=s->now_ms;s->clock_valid=1;return 0;
+}
+int panel_clock_read(const PanelState*s,PanelClock*out){
+    if(!out||!s->clock_valid||s->now_ms<s->clock_ms||s->now_ms-s->clock_ms>=172800000)return -1;
+    PanelClock c=s->clock;
+    unsigned sec=(unsigned)((s->now_ms-s->clock_ms)/1000)+c.hour*3600+c.minute*60+c.second;
+    while(sec>=86400){sec-=86400;if(++c.day>month_days(c.year,c.month)){c.day=1;if(++c.month>12){c.month=1;if(++c.year>2099)return -1;}}}
+    c.hour=(int)(sec/3600);c.minute=(int)((sec/60)%60);c.second=(int)(sec%60);*out=c;return 0;
+}
+int panel_room_snapshot(PanelState*s,int room,int temp,int humidity){
+    if(!s->connected||room<0||room>=ROOM_COUNT||temp< -500||temp>800||humidity<0||humidity>100)return -1;
+    s->room_has[room]=1;s->temp_tenths[room]=temp;s->humidity[room]=humidity;s->room_ms[room]=s->now_ms;return 0;
+}
+void panel_init(PanelState*s,int voice){
+    memset(s,0,sizeof *s);s->voice_capable=!!voice;s->page=PANEL_WELCOME;
+    s->widgets[ROOM_SALON]=(1u<<W_SOLAR)|(1u<<W_HOUSE)|(1u<<W_TEMP)|(1u<<W_MEDIA);
+    s->widgets[ROOM_CUISINE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS)|(1u<<W_SOLAR);
+    s->widgets[ROOM_CHAMBRE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS);
+    s->widgets[ROOM_BUREAU]=(1u<<W_HOUSE)|(1u<<W_BATTERY)|(1u<<W_ALERTS)|(1u<<W_TEMP);
+}
 void panel_cancel(PanelState*s){s->pressing=0;s->press_deadline_ms=0;}
-void panel_connect(PanelState*s,int connected){if(connected&&!s->connected)s->has_snapshot=0;s->connected=!!connected;if(!connected)panel_cancel(s);}
+void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->has_snapshot=0;memset(s->room_has,0,sizeof s->room_has);}s->connected=!!connected;if(!connected)panel_cancel(s);}
 int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     if(!s->connected || solar<0 || solar>99999 || house<0 || house>99999 || batt<0 || batt>100 || alerts<0 || alerts>99)return -1;
     s->solar_w=solar;s->house_w=house;s->battery_pct=batt;s->alerts=alerts;
@@ -101,10 +152,24 @@ void panel_tick(PanelState*s,uint64_t now){if(now<s->now_ms)return;s->now_ms=now
     if(s->pressing&&now>=s->press_deadline_ms)panel_cancel(s);
 }
 void panel_pointer(PanelState*s,int w,int h,int x,int y,int down){
-    if(!down){panel_cancel(s);return;} /* release anywhere ends local request */
+    if(!down){s->pointer_down=0;panel_cancel(s);return;} /* release anywhere ends local request */
     if(!valid_size(w,h)||x<0||y<0||x>=w||y>=h){panel_cancel(s);return;}
-    if(s->pressing)return;
-    for(int i=0;i<4;i++)if(inside(panel_nav_rect(w,h,i),x,y)){s->page=(PanelPage)i;panel_cancel(s);return;}
+    if(s->pointer_down)return;
+    s->pointer_down=1;
+    if((s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)&&inside(panel_edit_rect(w,h),x,y)){
+       s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;return;
+    }
+    if(s->page==PANEL_WELCOME){
+       unsigned n=count_bits(s->widgets[s->room]);
+       if(n>0&&n<4&&inside(slot_rect(w,h,(int)n),x,y)){s->page=PANEL_CUSTOMIZE;return;}
+    }
+    if(s->page==PANEL_CUSTOMIZE){
+       for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
+       for(int i=0;i<W_COUNT;i++)if(inside(panel_widget_rect(w,h,i),x,y)){
+          panel_set_widgets(s,s->room,s->widgets[s->room]^(1u<<i));return;
+       }
+    }
+    for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){s->page=(PanelPage)i;panel_cancel(s);return;}
     if(s->page==PANEL_VOICE && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)){
        s->pressing=1;s->press_deadline_ms=s->now_ms>UINT64_MAX-15000?UINT64_MAX:s->now_ms+15000;
     }
@@ -119,13 +184,16 @@ static void header(PanelSurface s,const PanelState*st){
     text(s,630,25,st->connected?"Relais de simulation":"Hors connexion",&small_font,st->connected?TEAL:WARN,CARD);
 }
 static void navigation(PanelSurface s,const PanelState*st){
-    const char*labels[]={"Maison","Parler","Médias","État"};
+    const char*labels[]={"Accueil","Maison","Parler","Médias","État"};
+    const int icons[]={6,0,1,2,3};
     box(s,20,395,760,1,EDGE);
-    for(int i=0;i<4;i++){
-      int x=20+i*192,active=i==(int)st->page;uint16_t bg=active?DARK:CARD,c=active?TEAL:DIM;
-      rounded(s,x,411,184,50,12,bg);
-      if(active)box(s,x+17,458,150,3,TEAL);
-      icon(s,i,x+44,436,c,bg);text(s,x+65,425,labels[i],&medium_font,c,bg);
+    for(int i=0;i<5;i++){
+      int page=i==0?PANEL_WELCOME:i-1;
+      int x=20+i*154,active=page==(int)st->page||(page==PANEL_WELCOME&&st->page==PANEL_CUSTOMIZE);
+      uint16_t bg=active?DARK:CARD,c=active?TEAL:DIM;
+      rounded(s,x,411,144,50,12,bg);
+      if(active)box(s,x+17,458,110,3,TEAL);
+      icon(s,icons[i],x+28,436,c,bg);text(s,x+46,425,labels[i],&medium_font,c,bg);
     }
 }
 static void energy(PanelSurface s,const PanelState*st,int fresh){
@@ -198,10 +266,120 @@ static void status(PanelSurface s,const PanelState*st){
       text(s,440,y,val[i],&medium_font,i==3?WARN:TEXT,CARD);
     }
 }
+static const char*room_names[]={"Salon","Cuisine","Chambre","Bureau"};
+static const char*widget_names[]={"Solaire","Consommation","Batterie maison","Darme","Température","Humidité","Médias","Rappels"};
+static const int widget_icons[]={4,0,5,3,7,8,2,9};
+static const uint16_t widget_colors[]={GOLD,BLUE,TEAL,TEAL,GOLD,BLUE,TEAL,BLUE};
+/* Integer polar table: sine at 6-degree intervals (no libm or floating point). */
+static const short sine60[]={0,105,208,309,407,500,588,669,743,809,866,914,951,978,995,1000,995,978,951,914,866,809,743,669,588,500,407,309,208,105,0,-105,-208,-309,-407,-500,-588,-669,-743,-809,-866,-914,-951,-978,-995,-1000,-995,-978,-951,-914,-866,-809,-743,-669,-588,-500,-407,-309,-208,-105};
+static int polar_x(int i,int r){return sine60[i%60]*r/1000;}
+static int polar_y(int i,int r){return -sine60[(i+15)%60]*r/1000;}
+static void hand(PanelSurface s,int x,int y,int step,int radius,int thick,uint16_t c){
+    line(s,x,y,x+polar_x(step,radius),y+polar_y(step,radius),thick,c);
+}
+static void clock_card(PanelSurface s,const PanelState*st){
+    int only=st->widgets[st->room]==0,cx=only?225:178,cy=only?248:220,radius=only?112:88;
+    const uint16_t bezel=RGB(33,62,77),face=RGB(10,27,42);
+    rounded(s,20,119,only?760:316,258,20,CARD);
+    disc(s,cx,cy,radius,bezel);disc(s,cx,cy,radius-3,face);
+    ring(s,cx,cy,radius-9,1,EDGE,face);
+    for(int i=0;i<60;i++){
+       int major=i%5==0,r=radius-(major?23:16);
+       line(s,cx+polar_x(i,r),cy+polar_y(i,r),cx+polar_x(i,radius-12),cy+polar_y(i,radius-12),major?2:1,major?DIM:EDGE);
+    }
+    const char*digits[]={"12","3","6","9"};
+    for(int i=0;i<4;i++){int x=cx+polar_x(i*15,radius-37),y=cy+polar_y(i*15,radius-37);ct(s,x-20,y-9,40,digits[i],&small_font,DIM,face);}
+    PanelClock c;char value[24],date[64];
+    if(!panel_clock_read(st,&c)){
+        int hour=(c.hour%12)*5+c.minute/12;
+        hand(s,cx,cy,hour,radius*39/88,5,TEXT);hand(s,cx,cy,c.minute,radius*58/88,3,BLUE);hand(s,cx,cy,c.second,radius*68/88,1,TEAL);
+        disc(s,cx+polar_x(c.second,radius-1),cy+polar_y(c.second,radius-1),4,TEAL);
+        disc(s,cx,cy,4,TEAL);
+        snprintf(value,sizeof value,"%02d:%02d",c.hour,c.minute);
+        const char*months[]={"janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"};
+        static const int offset[]={0,3,2,5,0,3,5,1,4,6,2,4};
+        int y=c.year-(c.month<3),weekday=(y+y/4-y/100+y/400+offset[c.month-1]+c.day)%7;
+        const char*days[]={"Dimanche","Lundi","Mardi","Mercredi","Jeudi","Vendredi","Samedi"};
+        snprintf(date,sizeof date,"%s %d %s",days[weekday],c.day,months[c.month-1]);
+    }else{strcpy(value,"--:--");strcpy(date,"Horloge non réglée");}
+    if(only){ct(s,365,185,390,value,&clock_font,TEXT,CARD);ct(s,365,275,390,date,&medium_font,DIM,CARD);}
+    else{ct(s,20,311,316,value,&large_font,TEXT,CARD);ct(s,20,356,316,date,&small_font,DIM,CARD);}
+}
+static void widget_card(PanelSurface s,const PanelState*st,int slot,int widget){
+    int x=352+(slot%2)*218,y=119+(slot/2)*133;
+    rounded(s,x,y,210,125,16,CARD);
+    uint16_t color=widget_colors[widget];char v[40];
+    icon(s,widget_icons[widget],x+28,y+27,color,CARD);
+    text(s,x+49,y+16,widget_names[widget],&small_font,DIM,CARD);
+    int known=0,fresh=0,room=st->room;
+    const char*hint="Source à connecter";
+    if(widget<=W_ALERTS){
+        known=st->has_snapshot;fresh=known&&st->connected&&st->now_ms-st->snapshot_ms<10000;
+        hint=known?(fresh?"Simulation":"Dernière valeur"):"En attente de mesures";
+        if(widget==W_SOLAR||widget==W_HOUSE)snprintf(v,sizeof v,"%d W",widget==W_SOLAR?st->solar_w:st->house_w);
+        else if(widget==W_BATTERY)snprintf(v,sizeof v,"%d%%",st->battery_pct);
+        else snprintf(v,sizeof v,"%d alerte%s",st->alerts,st->alerts==1?"":"s");
+        if(!known)strcpy(v,"--");
+    }else if(widget==W_TEMP||widget==W_HUMIDITY){
+        known=st->room_has[room];fresh=known&&st->connected&&st->now_ms-st->room_ms[room]<10000;
+        hint=known?(fresh?"Simulation pièce":"Dernière valeur"):"Capteur non connecté";
+        if(!known)strcpy(v,"--");
+        else if(widget==W_HUMIDITY)snprintf(v,sizeof v,"%d%%",st->humidity[room]);
+        else{int t=st->temp_tenths[room],a=t<0?-t:t;snprintf(v,sizeof v,"%s%d,%d °C",t<0?"-":"",a/10,a%10);}
+    }else if(widget==W_MEDIA)strcpy(v,"Non connecté");
+    else strcpy(v,"Non connecté");
+    text(s,x+16,y+45,v,&title_font,known?TEXT:DIM,CARD);
+    text(s,x+16,y+94,hint,&small_font,known&&!fresh?WARN:DIM,CARD);
+    if(widget==W_BATTERY&&known){rounded(s,x+16,y+80,178,5,2,EDGE);if(st->battery_pct)rounded(s,x+16,y+80,178*st->battery_pct/100,5,2,TEAL);}
+}
+static void welcome(PanelSurface s,const PanelState*st){
+    text(s,20,73,room_names[st->room],&title_font,TEXT,BG);
+    rounded(s,618,75,162,36,12,CARD2);
+    ct(s,618,82,162,"Personnaliser",&medium_font,TEAL,CARD2);
+    clock_card(s,st);
+    unsigned mask=st->widgets[st->room];int slot=0;
+    for(int i=0;i<W_COUNT;i++)if(mask&(1u<<i))widget_card(s,st,slot++,i);
+    if(slot>0&&slot<4){
+        int x=352+(slot%2)*218,y=119+(slot/2)*133;
+        rounded(s,x,y,210,125,16,CARD);
+        ring(s,x+105,y+45,16,1,EDGE,CARD);
+        line(s,x+98,y+45,x+112,y+45,2,TEAL);line(s,x+105,y+38,x+105,y+52,2,TEAL);
+        ct(s,x,y+76,210,"Ajouter un widget",&medium_font,DIM,CARD);
+    }
+}
+static void customize(PanelSurface s,const PanelState*st){
+    text(s,20,73,"Personnaliser l'accueil",&title_font,TEXT,BG);
+    rounded(s,618,75,162,36,12,TEAL);ct(s,618,82,162,"Terminer",&medium_font,BG,TEAL);
+    text(s,20,111,"Choisir la pièce",&small_font,DIM,BG);
+    for(int i=0;i<ROOM_COUNT;i++){
+        int x=20+i*192,selected=(int)st->room==i;
+        uint16_t bg=selected?DARK:CARD;
+        rounded(s,x,135,184,46,12,bg);
+        ct(s,x,145,184,room_names[i],&medium_font,selected?TEAL:DIM,bg);
+        if(selected)box(s,x+18,177,148,3,TEAL);
+    }
+    char n[32];unsigned selected=count_bits(st->widgets[st->room]);
+    snprintf(n,sizeof n,"%u / 4 sélectionnés",selected);
+    text(s,20,199,"Informations à afficher",&medium_font,TEXT,BG);
+    text(s,780-width(&small_font,n),201,n,&small_font,selected==4?TEAL:DIM,BG);
+    for(int i=0;i<W_COUNT;i++){
+        int x=20+(i%4)*192,y=225+(i/4)*75,on=!!(st->widgets[st->room]&(1u<<i)),available=on||selected<4;
+        uint16_t bg=on?DARK:CARD,c=available?(on?TEAL:TEXT):DIM;
+        rounded(s,x,y,184,65,11,bg);
+        icon(s,widget_icons[i],x+24,y+31,c,bg);
+        text(s,x+44,y+19,widget_names[i],&small_font,c,bg);
+        rounded(s,x+160,y+9,15,15,4,on?TEAL:EDGE);
+        if(on){line(s,x+163,y+16,x+167,y+20,2,BG);line(s,x+167,y+20,x+172,y+12,2,BG);}
+    }
+    text(s,20,374,selected==4?"Retirer une information pour en ajouter une autre.":"Toucher une tuile pour l'afficher ou la masquer.",&small_font,DIM,BG);
+}
+
 int panel_draw(const PanelState*st,PanelSurface s){
     if(!st||!s.pixels||!valid_size(s.width,s.height)||s.stride<s.width||s.stride>8192)return -1;
     fill(s,0,0,s.width,s.height,BG);header(s,st);
-    if(st->page==PANEL_HOME){
+    if(st->page==PANEL_WELCOME)welcome(s,st);
+    else if(st->page==PANEL_CUSTOMIZE)customize(s,st);
+    else if(st->page==PANEL_HOME){
         int fresh=st->has_snapshot&&st->connected&&st->now_ms-st->snapshot_ms<10000;
         text(s,20,72,"Votre maison",&title_font,TEXT,BG);
         const char*state=fresh?"Simulation active":st->has_snapshot?"Données non actualisées":"En attente de données";
