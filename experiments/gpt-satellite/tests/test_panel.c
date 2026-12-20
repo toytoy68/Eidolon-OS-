@@ -19,6 +19,25 @@ static void check_clock(void){
     panel_connect(&s,0);assert(panel_clock_read(&s,&c)==0); /* no network dependency */
     panel_tick(&s,172801000);assert(panel_clock_read(&s,&c)==-1);
 }
+static void check_clock_resync(void){
+    PanelState s;PanelClock c;panel_init(&s,1);panel_connect(&s,1);s.page=PANEL_VOICE;
+    panel_tick(&s,10000);
+    assert(panel_set_clock(&s,(PanelClock){2026,3,29,1,59,59})==0);
+    PanelRect r=panel_ptt_rect(800,480);
+    panel_pointer(&s,800,480,r.x+1,r.y+1,PANEL_DOWN,10000);
+    uint64_t deadline=s.press_deadline_ms;
+    panel_tick(&s,11000);
+    /* Civil time from trusted source changes (Europe/Paris DST fixture).
+       PTT expiry must remain in the monotonic domain. */
+    assert(panel_set_clock(&s,(PanelClock){2026,3,29,3,0,0})==0);
+    assert(panel_clock_read(&s,&c)==0&&c.hour==3&&c.minute==0&&s.pressing&&s.press_deadline_ms==deadline);
+    panel_tick(&s,12000);
+    assert(panel_set_clock(&s,(PanelClock){2026,10,25,2,0,0})==0);
+    assert(panel_clock_read(&s,&c)==0&&c.month==10&&c.hour==2&&s.pressing&&s.press_deadline_ms==deadline);
+    assert(panel_set_clock(&s,(PanelClock){2026,10,25,24,0,0})==-1);
+    assert(panel_clock_read(&s,&c)==0&&c.hour==2);
+    panel_tick(&s,deadline);assert(!s.pressing);
+}
 static void check_glyphs(void){
     const unsigned char known[]={0xc3,0xa2,'A',0}; /* â */
     const unsigned char unknown[]={0xe2,0x98,0x83,0xf0,0x9f,0x98,0x80,'B',0};
@@ -145,4 +164,4 @@ static void check_size(int w,int h){
     assert(panel_draw(&s,(PanelSurface){buf,799,h,stride})==-1);
     free(copy);free(buf);
 }
-int main(void){check_clock();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

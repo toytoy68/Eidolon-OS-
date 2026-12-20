@@ -77,3 +77,8 @@ TCP sur 127.0.0.1 uniquement, longueur big endian 32 bits suivie d'un objet JSON
 Aucun push, aucune commande serveur vers le microphone ou les actionneurs, aucun audio. Le prototype Python teste l'autorisation locale ; le moteur C traite séparément le geste tactile. Le transport vocal C n'est pas encore câblé. Si relâchement avant réponse ou expiration en cours de demande, l'intégrateur devra fermer le transport ; le simulateur ne manipule aucune capture réelle.
 
 **Ne pas exposer sur le réseau domestique ou Internet** : aucune authentification, aucun TLS, aucun accès métier. Délais absolus, autorisation, TLS et épinglage, intégration serveur et contexte de sécurité devront être validés avant un vrai satellite. Le prochain lot doit adapter framebuffer, évènements tactiles (y compris drag, calibration, multitouch et annulations), cadence et transport à la plateforme qualifiée par Claude.
+
+### Revue d'intégration HAL (Claude)
+
+[Rapport et commande de reproduction](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-revue-hal-lot3.md) :
+`tests/hal_contract_review.c` est une suite de conformité hôte séparée (HAL sur une autre branche, fbdev simulé, pipe). Elle reproduit quatre incompatibilités du commit HAL 15f4f43. Elle doit passer avec la HAL corrigée avant qualification tactile sur tablette ; ne pas la confondre avec les tests autonomes du moteur.

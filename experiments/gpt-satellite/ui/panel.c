@@ -337,7 +337,8 @@ static void widget_card(PanelSurface s,const PanelState*st,int slot,int widget){
         else{int t=st->temp_tenths[room],a=t<0?-t:t;snprintf(v,sizeof v,"%s%d,%d °C",t<0?"-":"",a/10,a%10);}
     }else if(widget==W_MEDIA)strcpy(v,"Non connecté");
     else strcpy(v,"Non connecté");
-    text(s,x+16,y+45,v,&title_font,known?TEXT:DIM,CARD);
+    const Font *value_font=width(&title_font,v)<=178?&title_font:&medium_font;
+    text(s,x+16,y+45,v,value_font,known?TEXT:DIM,CARD);
     text(s,x+16,y+94,hint,&small_font,known&&!fresh?WARN:DIM,CARD);
     if(widget==W_BATTERY&&known){rounded(s,x+16,y+80,178,5,2,EDGE);if(st->battery_pct)rounded(s,x+16,y+80,178*st->battery_pct/100,5,2,TEAL);}
 }
