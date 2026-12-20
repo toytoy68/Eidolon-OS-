@@ -91,8 +91,10 @@ OPAQUE_MAGIC = [
 # Symboles musl à aiguillage d'exécution (src/thread/arm/__set_thread_area.c,
 # musl 1.2.4) : sur un CPU sans HWCAP_TLS (ARMv5), musl n'appelle JAMAIS ces
 # variantes ldrex/strex/dmb et utilise les « kuser helpers » du noyau
-# (0xffff0fc0, 0xffff0fa0, 0xffff0fe0). Dérogation accordée seulement si les mots
-# d'instruction du symbole sont identiques à ceux du libc.a fourni.
+# (0xffff0fc0, 0xffff0fa0, 0xffff0fe0). Dérogation accordée seulement si le libc.a fourni a l'empreinte épinglée (build
+# validé), si le profil est armv5te, et si le code NORMALISÉ du symbole est
+# identique (mots d'instruction ; bl/blx comparés par nom de destination ; .word
+# relogés neutralisés = risque résiduel). Ce n'est pas une égalité octet à octet.
 # Même principe pour setjmp/longjmp (src/setjmp/arm/*.S) : vstmia/vldmia d8-d15
 # ne s'exécutent que si __hwcap contient HWCAP_VFP (0x40), absent sur ARM926.
 MUSL_RT_SYMBOLS = {"__a_barrier_v6", "__a_barrier_v7", "__a_cas_v6", "__a_cas_v7",
@@ -241,9 +243,15 @@ def symbol_words(objdump, path, sym):
     # Mots d'instruction ; les mots relogés à l'édition de liens (bl/blx vers un
     # autre symbole, pools littéraux .word) sont remplacés par leur seul mnémonique.
     out = []
-    for m in re.finditer(r"^\s+[0-9a-f]+:\s+([0-9a-f]{8})\s+(\S+)", r.stdout, re.M):
-        word, mn = m.group(1), m.group(2)
-        out.append(mn if mn in (".word", "bl", "blx") else word)
+    for m in re.finditer(r"^\s+[0-9a-f]+:\s+([0-9a-f]{8})\s+(\S+)([^\n]*)", r.stdout, re.M):
+        word, mn, rest = m.group(1), m.group(2), m.group(3)
+        if mn in ("bl", "blx"):
+            t = re.search(r"<([^>+]+)(\+0x[0-9a-f]+)?>", rest)   # destination par NOM de symbole
+            out.append("%s:%s" % (mn, t.group(1) + (t.group(2) or "") if t else "?"))
+        elif mn == ".word":
+            out.append(".word")   # constante relogée : neutralisée (risque résiduel documenté)
+        else:
+            out.append(word)
     return out
 
 
@@ -425,8 +433,10 @@ def main():
     ap.add_argument("--expect", choices=["ok", "sigill"])
     ap.add_argument("--qemu-bin")
     ap.add_argument("--musl-rt-libc", metavar="LIBC_A",
-                    help="libc.a musl de référence : autorise les variantes atomiques ARMv6/v7 "
-                         "aiguillées à l'exécution si leurs octets sont identiques")
+                    help="libc.a musl de référence (exige --musl-rt-sha256) : autorise les variantes "
+                         "aiguillées à l'exécution si leur code normalisé est identique")
+    ap.add_argument("--musl-rt-sha256", metavar="SHA256",
+                    help="empreinte attendue de --musl-rt-libc (MANIFEST.txt du build validé)")
     ap.add_argument("paths", nargs="*")
     a = ap.parse_args()
     prof = PROFILES[a.profile]
@@ -456,6 +466,13 @@ def main():
             rt_sha = sha256_of(a.musl_rt_libc)
         except OSError as e:
             print("ERREUR : libc de référence illisible : %s" % e, file=sys.stderr)
+            return 2
+        if not a.musl_rt_sha256 or rt_sha != a.musl_rt_sha256.lower():
+            print("ERREUR : --musl-rt-libc exige --musl-rt-sha256 égal à l'empreinte du build validé "
+                  "(obtenu %s)" % rt_sha, file=sys.stderr)
+            return 2
+        if a.profile != "armv5te":
+            print("ERREUR : la dérogation musl n'existe que pour le profil armv5te", file=sys.stderr)
             return 2
         rt_libc = a.musl_rt_libc
         ra = run_tool([tools["readelf"], "-A", rt_libc])

@@ -40,7 +40,7 @@
 #include <sound/asound.h>
 #include <drm/drm.h>
 
-#define PROBE_VERSION "0.1"
+#define PROBE_VERSION "0.2"
 
 /* ---------- sortie JSON minimale ---------- */
 static int first = 1;
@@ -87,6 +87,20 @@ static void read_text(const char *k, const char *path, size_t max) {
     if (n < 0) { printf("{\"erreur\": "); jstr_raw(strerror(errno)); printf("}"); return; }
     buf[n] = 0;
     jstr_raw(buf);
+}
+
+/* Ouverture d'un nœud de périphérique : absent (ENOENT/ENXIO/ENODEV) → rien ;
+ * autre échec (EACCES, EPERM, EBUSY…) → entrée JSON « erreur », pour ne jamais
+ * confondre « absent » et « refusé ». Retourne fd ou -1. */
+static int n_open_err;
+static int dev_open(const char *p, int flags, int *count) {
+    int fd = ro_open(p, flags);
+    if (fd >= 0) return fd;
+    if (errno == ENOENT || errno == ENXIO || errno == ENODEV) return -1;
+    printf("%s\n    {\"dev\": \"%s\", \"ouverture\": ", (*count)++ ? "," : "", p);
+    jstr_raw(strerror(errno)); printf("}");
+    n_open_err++;
+    return -1;
 }
 
 static const char *exists(const char *path) {
@@ -191,7 +205,7 @@ static void probe_fb(void) {
     int n = 0;
     for (int i = 0; i < 4; i++) {
         char p[32]; snprintf(p, sizeof p, "/dev/fb%d", i);
-        int fd = ro_open(p, O_RDONLY);
+        int fd = dev_open(p, O_RDONLY, &n);
         if (fd < 0) continue;
         struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
         memset(&v, 0, sizeof v); memset(&f, 0, sizeof f);
@@ -234,7 +248,7 @@ static void probe_input(void) {
     int n = 0;
     for (int i = 0; i < 16; i++) {
         char p[32]; snprintf(p, sizeof p, "/dev/input/event%d", i);
-        int fd = ro_open(p, O_RDONLY | O_NONBLOCK);
+        int fd = dev_open(p, O_RDONLY | O_NONBLOCK, &n);
         if (fd < 0) continue;
         char name[128] = {0}; struct input_id id = {0};
         unsigned long ev[(EV_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
@@ -269,7 +283,7 @@ static void probe_alsa(void) {
     int n = 0;
     for (int c = 0; c < 4; c++) {
         char p[32]; snprintf(p, sizeof p, "/dev/snd/controlC%d", c);
-        int fd = ro_open(p, O_RDONLY);
+        int fd = dev_open(p, O_RDONLY, &n);
         if (fd < 0) continue;
         struct snd_ctl_card_info ci; memset(&ci, 0, sizeof ci);
         int r = ioctl(fd, SNDRV_CTL_IOCTL_CARD_INFO, &ci);
@@ -304,7 +318,7 @@ static void probe_drm(void) {
     int n = 0;
     for (int i = 0; i < 4; i++) {
         char p[32]; snprintf(p, sizeof p, "/dev/dri/card%d", i);
-        int fd = ro_open(p, O_RDONLY);
+        int fd = dev_open(p, O_RDONLY, &n);
         if (fd < 0) continue;
         char name[64] = {0}, date[32] = {0}, desc[128] = {0};
         struct drm_version v; memset(&v, 0, sizeof v);
@@ -356,6 +370,9 @@ static void probe_net(void) {
 }
 
 int main(void) {
+    /* délai maximal : un pilote qui bloquerait un ioctl ne doit pas figer la sonde
+     * (SIGALRM par défaut termine le processus : résultat « délai » côté appelant) */
+    alarm(30);
     struct utsname u; uname(&u);
     printf("{");
     jstr("sonde", "sat-probe " PROBE_VERSION);
@@ -384,6 +401,8 @@ int main(void) {
     probe_drm();
     probe_storage();
     probe_net();
+    jnum("ouvertures_refusees", n_open_err);
+    jstr("note", "syscall « présent » = n'a pas renvoyé ENOSYS ; utilisable = à vérifier par le client");
     printf("\n}\n");
     return 0;
 }

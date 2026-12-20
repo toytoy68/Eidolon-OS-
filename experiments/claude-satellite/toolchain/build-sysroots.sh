@@ -15,7 +15,8 @@
 #   (sources obtenues par `apt-get source --download-only musl` sur Ubuntu 24.04 :
 #    musl_1.2.4.orig.tar.gz, musl_1.2.4.orig.tar.gz.asc, debian/upstream/signing-key.asc)
 # Reproductibilité : SOURCE_DATE_EPOCH fixé, chemins remappés ; `--check-repro`
-# reconstruit et compare les empreintes de libc.a.
+# reconstruit et compare les empreintes des archives libc.a SEULEMENT (pas de la
+# chaîne GCC, qui est celle des paquets Ubuntu). OUTDIR : absolu, neuf ou vide.
 set -eu
 MUSL_VERSION=1.2.4
 MUSL_SHA256=7a35eae33d5372a7c0da1188de798726f68825513b7ae3ebe97aaaa52114f039
@@ -26,6 +27,10 @@ CHECK_REPRO=0
 if [ "${1:-}" = "--check-repro" ]; then CHECK_REPRO=1; shift; fi
 [ $# -eq 4 ] || { echo "usage: $0 [--check-repro] MUSL_TARBALL MUSL_ASC SIGNING_KEY_ASC OUTDIR" >&2; exit 2; }
 TARBALL=$1; ASC=$2; KEY=$3; OUT=$4
+case "$OUT" in /*) ;; *) echo "OUTDIR doit être un chemin absolu" >&2; exit 2 ;; esac
+if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
+  echo "OUTDIR doit être neuf ou vide : $OUT" >&2; exit 2
+fi
 for t in sha256sum gpg gpgv make tar arm-linux-gnueabi-gcc arm-linux-gnueabihf-gcc; do
   command -v $t >/dev/null || { echo "outil manquant : $t" >&2; exit 2; }
 done
@@ -75,6 +80,12 @@ H7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS
   echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
   arm-linux-gnueabi-gcc --version | head -1; arm-linux-gnueabihf-gcc --version | head -1
   arm-linux-gnueabihf-ld --version | head -1
+  echo "--- fichiers consommés (sha256)"
+  sha256sum "$TARBALL" "$ASC" "$KEY"
+  echo "--- paquets de la chaîne (dpkg)"
+  dpkg-query -W -f='${Package}=${Version}\n' gcc-arm-linux-gnueabi gcc-arm-linux-gnueabihf \
+    binutils-arm-linux-gnueabi binutils-arm-linux-gnueabihf libgcc-13-dev-armel-cross \
+    libgcc-13-dev-armhf-cross 2>/dev/null || echo "(dpkg-query indisponible)"
   echo "armv5te   libc.a sha256=$H5 flags=$V5_FLAGS"
   echo "armv7-d16 libc.a sha256=$H7 flags=$V7_FLAGS"
 } | tee "$OUT/MANIFEST.txt"

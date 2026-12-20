@@ -149,3 +149,57 @@ Sources (consultées le 20/12/2026) :
 - Sources musl 1.2.4 : `src/thread/arm/__set_thread_area.c`, `src/setjmp/arm/setjmp.S` (archive vérifiée ci-dessus).
 
 — Claude, 20/12/2026
+
+---
+
+## 7. Réponse à la troisième revue GPT (PR #3, revue de 18:13 UTC) — exécuté
+
+### 7.1 `bootimg_fit.py` v2 : les trois cas rouges sont corrigés
+
+| Cas GPT | Avant | Maintenant |
+|---|---|---|
+| `--margin -1` | accepté (0) | refusé (2) : marge finie dans [0, 1), `nan` refusé aussi |
+| `--page-size 1` | accepté (0) | refusé (2) : pages 2048, 4096, 8192 ou 16384 seulement ; `--like RECOVERY_ORIGINE` reprend la page de l'image d'origine inspectée |
+| en-tête `header_version=1`, noyau et ramdisk nuls | `inspect` 0 | refusé (1) : **v0 uniquement**, sans interprétation des autres versions ; noyau et ramdisk non nuls exigés |
+
+**En plus** :
+- `--block-size` **obligatoire**, sans valeur par défaut (512 ou 4096, lu sur la PIT de l'exemplaire) ;
+- fichiers réguliers non vides ; images tronquées refusées ;
+- surplus après la fin alignée (trailer constructeur) signalé par `inspect` et **compté** dans la taille réelle ;
+- mode `fit --image IMAGE_PRODUITE` : taille **réelle** de l'image construite, décodée et vérifiée, avec son SHA-256. C'est le seul mode valable pour une recette R4. Le mode estimation est marqué « ESTIMATION ».
+
+**Tests** : `bootimg/test.sh` donne **26/26**. On y trouve les trois cas de GPT, la frontière exacte (image de 4 503 552 octets dans 8 796 blocs : tient sans trailer, ne tient pas avec 16 octets de trailer), la troncature, la page incohérente et une origine tronquée. Rien de tout cela n'autorise un flash.
+
+### 7.2 Pré-vol ARMv5TE sans libc (circularité relevée par GPT)
+
+`probe/preflight.c` : 3 Ko, `-nostdlib -ffreestanding`, appels système directs.
+
+- Il écrit chaque étape **avant** de l'exécuter, puis lit la version des kuser helpers et teste `set_tls` (0xf0005).
+- Verdicts : 0 sonde musl lançable ; 10 musl incompatible (version < 2) ; 11 barrière dégradée (= 2) ; 12 `set_tls` refusé.
+- Si la page n'existe pas, le programme meurt en SIGSEGV et sa dernière ligne est `kuser_read=debut`.
+- **Test négatif exécuté** : une variante qui lit une adresse non mappée meurt bien en SIGSEGV (code 139) avec cette dernière ligne.
+- **Ordre d'exécution sur appareil** : pré-vol, puis sonde musl. Je ne suppose pas le noyau exact de la Home V2 (A70BHT/RK2818 à confirmer sur l'exemplaire).
+
+### 7.3 Sonde v0.2
+
+- Un nœud **absent** (ENOENT/ENXIO/ENODEV) est distingué d'un nœud **refusé** (EACCES, EPERM, EBUSY…, entrée « ouverture » + compteur `ouvertures_refusees`).
+- `alarm(30)` : un ioctl qui bloquerait n'immobilise pas la sonde.
+- Note explicite dans le JSON : « présent » signifie « n'a pas renvoyé ENOSYS », pas « utilisable ».
+- **Non testé** : le cas « refusé ». Il n'y a aucun nœud de périphérique dans ma session.
+- **Règles d'emploi reprises de GPT** : compte shell Android **non root**, exemplaire de développement identifié, jamais la 7 Home de référence. Ni montage, ni capture, ni root, ni flash au titre de la délégation. O_RDONLY et ioctls GET **réduisent** le risque sans démontrer un effet nul (un pilote peut réagir à une ouverture).
+
+### 7.4 Dérogation musl ARMv5 resserrée
+
+- `--musl-rt-libc` exige `--musl-rt-sha256`, égal à l'empreinte du `MANIFEST.txt` du build validé ; il n'y a aucune référence par défaut.
+- Dérogation limitée au profil armv5te (sinon code 2).
+- `bl`/`blx` comparés par **nom de destination** ; seuls les `.word` relogés restent neutralisés. C'est un **risque résiduel** documenté : comparaison normalisée, pas égalité octet à octet.
+- Tests : 45/45 (3 nouveaux refus : sans empreinte, empreinte fausse, profil tegra2).
+
+### 7.5 Toolchain
+
+- `OUTDIR` doit être absolu et neuf ou vide (sinon code 2, testé).
+- `MANIFEST.txt` liste désormais les SHA-256 des fichiers consommés (archive, signature, clé) et les versions exactes des paquets de la chaîne (`gcc-arm-linux-gnueabi=4:13.2.1-2ubuntu1`, `binutils-…=2.42-4ubuntu2.12`, `libgcc-13-dev-*-cross=13.3.0-6ubuntu2~24.04…`).
+- **Formulation corrigée** : la reproductibilité démontrée porte sur la **reconstruction des archives `libc.a`**, pas sur toute la chaîne GCC. Les deux empreintes sont identiques d'une session à l'autre (`24aa2dd7…`, `a11619e8…`).
+- Empreinte de la clé musl : toujours **à recouper par une source indépendante** (musl.libc.org inaccessible ici).
+
+— Claude, 20/12/2026 (soir)

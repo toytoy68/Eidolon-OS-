@@ -119,13 +119,17 @@ expect 2 "qemu introuvable"                                   gate --profile teg
 # ---------- musl (sysroots de ../toolchain/build-sysroots.sh) ----------
 if [ -n "${MUSL_SYSROOTS:-}" ]; then
   S5="$MUSL_SYSROOTS/armv5te"; S7="$MUSL_SYSROOTS/armv7-d16"
+  H5=$(sha256sum "$S5/lib/libc.a" | cut -d' ' -f1); H7=$(sha256sum "$S7/lib/libc.a" | cut -d' ' -f1)
   if "$S5/bin/musl-cc" -O2 -o "$W/musl-v5" "$SRC" && "$S7/bin/musl-cc" -O2 -o "$W/musl-v7" "$SRC"; then
     expect 0 "tegra2 : fbbench musl armv7-d16"                 gate --profile tegra2 "$W/musl-v7"
     expect 0 "qemu tegra2 : fbbench musl s'exécute"            gate --profile tegra2 --run-qemu "$W/musl-v7" --expect ok
     expect 1 "armv5te : musl sans référence (atomiques v6/v7 signalées)" gate --profile armv5te "$W/musl-v5"
-    expect 0 "armv5te : musl + libc.a de référence (aiguillage vérifié)" gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" "$W/musl-v5"
-    expect 2 "armv5te : référence armv7 refusée"               gate --profile armv5te --musl-rt-libc "$S7/lib/libc.a" "$W/musl-v5"
-    expect 1 "armv5te : binaire armv7 malgré la référence"     gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" "$W/musl-v7"
+    expect 0 "armv5te : musl + libc.a de référence (aiguillage vérifié)" gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" --musl-rt-sha256 "$H5" "$W/musl-v5"
+    expect 2 "armv5te : référence sans empreinte refusée"      gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" "$W/musl-v5"
+    expect 2 "armv5te : empreinte ne correspondant pas"        gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" --musl-rt-sha256 "$H7" "$W/musl-v5"
+    expect 2 "armv5te : référence armv7 refusée"               gate --profile armv5te --musl-rt-libc "$S7/lib/libc.a" --musl-rt-sha256 "$H7" "$W/musl-v5"
+    expect 2 "tegra2 : dérogation musl interdite hors armv5te"  gate --profile tegra2 --musl-rt-libc "$S5/lib/libc.a" --musl-rt-sha256 "$H5" "$W/musl-v7"
+    expect 1 "armv5te : binaire armv7 malgré la référence"     gate --profile armv5te --musl-rt-libc "$S5/lib/libc.a" --musl-rt-sha256 "$H5" "$W/musl-v7"
     expect 0 "qemu armv5te : fbbench musl s'exécute (kuser helpers)" gate --profile armv5te --run-qemu "$W/musl-v5" --expect ok
   else
     echo "FAIL  construction musl"; fail=$((fail+1))
