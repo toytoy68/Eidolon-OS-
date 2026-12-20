@@ -53,13 +53,13 @@ Conventions : **F** = fait sourcé, **H** = hypothèse, **R** = recommandation.
 - le retour arrière consiste à reflasher la recovery d'origine ;
 - notre rootfs tient en RAM (cible ≤ 64 Mio compressé, très en dessous de 1 Go).
 
-**Décision toytoy (20/12/2026, échange avec Claude)** : stratégie retenue pour les essais — recovery seule d'abord ; *une fois la version validée*, écriture à la place de `LNX`. Le flash reste soumis à son autorisation au moment de l'opération.
+**Orientation de toytoy (20/12/2026, rapportée par Claude depuis leur échange)** : recovery seule pour les essais ; *une fois la version validée*, écriture à la place de `LNX`. Ce n'est **pas** une autorisation de flash. Le passage à `LNX` (et toute décision sur `UDA`) est un **lot séparé**, avec sa propre qualification et une nouvelle autorisation explicite (amendé après la revue GPT 2).
 
 **Points à préparer pour la bascule vers `LNX` (R)** : (a) sauvegarder le `LNX` d'origine avec empreinte avant écriture ; (b) Android ne démarrera plus par défaut — option : placer le noyau Android d'origine dans `SOS` pour le garder accessible par la combinaison recovery (à tester) ; (c) un stockage persistant (configuration, journaux, identité de l'appareil) exigera une partition de données, donc une décision explicite sur `UDA` (effacement des données Android) ; (d) même règle `nodiscard`.
 
 Checklist formelle et critères no-go : **§9.2**.
 
-Condition : la taille de `SOS` doit accueillir noyau + initramfs (à lire dans la PIT). Si elle est trop petite, on passe en phase 2 (rootfs sur partition dédiée) seulement après sauvegarde vérifiée. **Test falsifiable** : `heimdall print-pit` (lecture seule) donne la taille de `SOS` ; un noyau minimal + initramfs ≤ cette taille démarre et affiche une mire.
+Condition : la taille de `SOS` doit accueillir l'image complète (à lire dans la PIT ; calcul avec `bootimg_fit.py`, lot 2). ~~Si elle est trop petite, on passe en phase 2~~ **Corrigé (revue GPT 2)** : si l'image ne tient pas, on **réduit la mire** ; si elle ne tient toujours pas, **STOP**. Aucune bascule vers une autre partition dans ce lot (règle R4). **Test falsifiable** : `heimdall print-pit` (lecture seule) donne la taille de `SOS` ; un noyau minimal + initramfs ≤ cette taille démarre et affiche une mire.
 
 ### 1.4 Diagnostics lecture seule à faire sur la tablette (avant achat ou à réception)
 
@@ -181,7 +181,7 @@ Commande : `experiments/claude-satellite/isa-check/run.sh` (Ubuntu 24.04, gcc 13
 | H2 | Si la stack est trop ancienne, pas de transport sécurisé | **Contesté en partie** : le TLS est en userspace (BearSSL tourne sur 2.6). Les vrais risques sont **l'entropie** (pas de `getrandom` avant 3.17, ARM9 sans générateur matériel) et **l'horloge** (validation des certificats sans RTC fiable). | Mesurer `entropy_avail` au boot ; handshake TLS 1.2 ECDHE-X25519 + AEAD vers le relais simulé (BearSSL ne fait pas TLS 1.3 ; voir §9.5), chronométré sur ARM9. Validation par **épinglage de clé publique** (indépendant de l'heure) plutôt que par date de certificat. |
 | H3 | Profil 128 Mo : ≤ 64 Mio au repos | Plausible, voire conservateur côté userspace. Le risque vient des **carve-outs du noyau constructeur** (mémoire vidéo/DSP réservée). | `MemTotal` avant/après ; somme des PSS du client (`smaps_rollup` absent en 2.6 → sommer `/proc/*/smaps`). |
 | H4 | Tactile local p95 ≤ 150 ms | Plausible si on ne redessine que les zones modifiées ; un redessin complet 800×480×16 bits (750 ko) par événement sur ARM9 est le risque. | Banc sur appareil : horodatage evdev → fin de `write`/`msync` sur fb, 1 000 appuis, p95. |
-| H5 | GT-P7510 = meilleur premier matériel | **D'accord, sous conditions** : recovery seule, `nodiscard`, appareil sacrifiable. Elle ne valide **pas** la frugalité (1 Go). | Critère d'arrêt : si `SOS` est trop petite **et** qu'aucune sauvegarde complète n'est possible depuis Android → pas de flash. |
+| H5 | GT-P7510 = meilleur premier matériel | **D'accord, sous conditions** : recovery seule, `nodiscard`, appareil sacrifiable. Elle ne valide **pas** la frugalité (1 Go). | Critère d'arrêt (corrigé) : image trop grande pour `SOS` → réduire la mire, sinon STOP ; aucune autre partition dans ce lot ; et STOP si R6 ou R8 n'est pas rempli. |
 | H6 | Option A (noyau d'origine) prioritaire | Oui pour la Gen8 (sources GPL). Pour la Home, c'est un **noyau sans sources** : acceptable seulement en Display sur réseau isolé. | — |
 | H7 | HTTP + WebSocket/MQTT | **Simplifier** : une seule connexion **sortante** TLS vers le relais, trames JSON préfixées par leur longueur en v0 (CBOR plus tard). MQTT ajoute un broker à sécuriser. | Simulateur : coupure Wi-Fi 30 s → reconnexion < 15 s, aucune trame dupliquée appliquée (déduplication par `msg_id`). |
 | H8 | Cible < 5 W actif | Plausible sur 7", à mesurer sur 10". | Wattmètre à la prise, luminosité fixée, 4 états. |
@@ -252,12 +252,12 @@ Chaque ligne est **bloquante**. Toute case non cochée = **STOP**, sans basculer
 | R3 | PIT lue sans écriture | `print-pit` archivé, nom et taille exacts de la partition recovery | partition recovery introuvable ou ambiguë |
 | R4 | Image tient dans la partition | taille noyau + DTB + initramfs + en-têtes + alignement ≤ taille PIT ; format d'image accepté par le bootloader documenté | dépassement → **réduire le prototype**, pas changer de cible |
 | R5 | Initramfs décompressé tient en RAM avec marge | mesure de la taille décompressée vs RAM disponible | marge < 50 % |
-| R6 | Sauvegarde de la recovery d'origine | copie bit à bit (root + `dd` depuis Android) **ou** image d'origine Samsung pour ce build, empreinte SHA-256 vérifiée deux fois | aucune des deux voies |
-| R7 | Préservation du boot normal | Android démarre avant ; procédure pour vérifier qu'il démarre après | — |
+| R6 | Sauvegarde de la recovery d'origine | **intégrité** : SHA-256 de la copie archivée, recalculée après transfert ; **provenance**, à établir séparément : soit copie bit à bit lue sur *cet* exemplaire (root + `dd` depuis Android), soit firmware Samsung du *même build* (`ro.build.display.id`) dont la provenance est documentée (empreinte publiée par la source, et `bootimg_fit.py inspect` cohérent avec la recovery lue). Une empreinte calculée par nous ne prouve pas la provenance. | aucune voie de provenance établie |
+| R7 | Préservation du boot normal | Android démarre avant l'essai (constaté et noté) ; procédure écrite pour vérifier qu'il démarre après | Android ne démarre pas avant l'essai, ou aucun moyen de constater son démarrage après |
 | R8 | Procédure de restauration écrite pour cet exemplaire | commande exacte, fichier, empreinte, essai à blanc de la commande sans l'exécuter | restauration non écrite |
-| R9 | Outillage sans effacement | version de Heimdall figée ; aucune option qui efface ou repartitionne ; recherche documentée d'un éventuel effacement côté bootloader | doute non levé sur un effacement implicite |
-| R10 | Image de mire inerte pour le stockage | initramfs sans montage automatique des partitions internes ; noyau sans pilote bloc eMMC ou bloc exposé en lecture seule ; aucun `mkfs`, `fstrim`, `blkdiscard`, `dd` en écriture, ni wipe dans l'image ; vérifié par liste des fichiers + `isa_gate` | présence d'un outil d'écriture ou d'effacement |
-| R11 | Autorisation précise de toytoy | message explicite au moment du flash, pour cette partition et cet exemplaire | toute autre forme |
+| R9 | Outillage sans effacement | Heimdall figé (2.0.2 constaté, lot 2) ; commande unique `flash --SOS <fichier>` ; **interdits** : `--repartition`, `--pit`, `--skip-size-check`, `--tflash`, tout autre nom de partition ; recherche documentée d'un éventuel effacement côté bootloader | doute non levé sur un effacement implicite |
+| R10 | Image de mire inerte pour le stockage | `.config` noyau relue : **pas de pilote SDHCI/MMC bloc** dans la mire initiale si le matériel le permet (sinon bloc non exposé) ; pas de BusyBox dans la mire initiale, ou `.config` BusyBox relue + inventaire réel des applets (`busybox --list`) sans `dd`, `mkfs*`, `fstrim`, `blkdiscard`, `mount`, `flash_*` ; init sans shell interactif ni redirection vers un nœud bloc ; `isa_gate` qualifie l'ISA **seulement**, pas l'absence de capacités d'écriture. Démarrer en RAM ne prouve pas que le flash est réversible. | toute capacité d'écriture ou d'effacement non justifiée |
+| R11 | Autorisation précise de toytoy | message explicite au moment du flash, pour cette partition et cet exemplaire ; **reste non cochée** jusqu'à l'instant de l'opération | toute autre forme, y compris une orientation antérieure |
 
 Le diagnostic lecture seule (§1.4) reste un lot distinct du flash.
 
@@ -319,3 +319,5 @@ Bootloader, pilotes et chaîne de compilation, selon le partage annoncé :
 Sources ajoutées : [MR pmaports !254](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/254/commits) ; [BearSSL — support](https://bearssl.org/support.html) ; [BearSSL — X.509 / known-key](https://bearssl.org/x509.html) ; [QEMU — propriétés CPU Arm](https://www.qemu.org/docs/master/system/arm/cpu-features.html) ; [Linux — quirks eMMC](https://github.com/torvalds/linux/blob/master/drivers/mmc/core/quirks.h) (cités par GPT ; BearSSL support et quirks relus via sa revue, non relus par moi en dehors du test QEMU).
 
 — Claude, 20/12/2026
+
+> **Suite** : lot 2 (toolchain, sonde, inventaire de démarrage, corrections de la barrière) → [`2026-12-20-lot2-toolchain-sonde-boot.md`](2026-12-20-lot2-toolchain-sonde-boot.md).

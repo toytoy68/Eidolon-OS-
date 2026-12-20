@@ -1,0 +1,389 @@
+/* sat-probe.c — sonde LECTURE SEULE pour Eidolon Satellite OS (Claude, 20/12/2026).
+ *
+ * But : relever sur le noyau EXACT d'une tablette ce dont notre espace
+ * utilisateur (musl statique, rendu fbdev/DRM, evdev, ALSA, réseau) a besoin,
+ * sans rien modifier. Sortie : JSON sur stdout.
+ *
+ * Garanties de conception (vérifiables par lecture du code) :
+ *  - toute ouverture passe par ro_open(), qui refuse tout mode autre que O_RDONLY ;
+ *  - aucun périphérique bloc n'est ouvert (ni /dev/mmcblk…, ni /dev/block/…) :
+ *    l'eMMC n'est décrite qu'à travers des attributs texte de /sys et /proc ;
+ *  - aucun périphérique de capture n'est ouvert : /dev/dsp, /dev/snd/pcm*,
+ *    /dev/video* sont seulement constatés par stat() ; ALSA n'est interrogé que
+ *    par l'interface de contrôle (controlC*), en lecture d'informations ;
+ *  - framebuffer et evdev : ioctls de LECTURE (GET) uniquement, pas d'EVIOCGRAB,
+ *    pas de mmap, pas d'écriture ;
+ *  - appels système testés avec des arguments inertes (descripteurs -1,
+ *    pointeurs nuls ou tampons locaux) ; les descripteurs créés sont refermés.
+ * Cela réduit le risque ; cela ne remplace pas une relecture du code ni le
+ * choix d'un appareil sacrifiable.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <sound/asound.h>
+#include <drm/drm.h>
+
+#define PROBE_VERSION "0.1"
+
+/* ---------- sortie JSON minimale ---------- */
+static int first = 1;
+static void jkey(const char *k) { printf("%s\n  \"%s\": ", first ? "" : ",", k); first = 0; }
+static void jstr_raw(const char *s) {
+    putchar('"');
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') printf("\\%c", c);
+        else if (c == '\n') printf("\\n");
+        else if (c == '\t') printf("\\t");
+        else if (c < 0x20 || c >= 0x7f) printf("\\u%04x", c);
+        else putchar(c);
+    }
+    putchar('"');
+}
+static void jstr(const char *k, const char *v) { jkey(k); jstr_raw(v); }
+static void jnum(const char *k, long long v) { jkey(k); printf("%lld", v); }
+
+/* ---------- ouverture en lecture seule, garde-fou ---------- */
+static int ro_open(const char *path, int flags) {
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND))) {
+        fprintf(stderr, "sat-probe: ouverture non lecture seule refusée (%s)\n", path);
+        abort();
+    }
+    if (!strncmp(path, "/dev/mmcblk", 11) || !strncmp(path, "/dev/block", 10) ||
+        !strncmp(path, "/dev/sd", 7) || !strncmp(path, "/dev/mtd", 8) ||
+        !strncmp(path, "/dev/dsp", 8) || !strncmp(path, "/dev/snd/pcm", 12) ||
+        !strncmp(path, "/dev/video", 10)) {
+        fprintf(stderr, "sat-probe: chemin interdit (%s)\n", path);
+        abort();
+    }
+    return open(path, flags | O_CLOEXEC);
+}
+
+static void read_text(const char *k, const char *path, size_t max) {
+    char buf[4096];
+    if (max >= sizeof buf) max = sizeof buf - 1;
+    int fd = ro_open(path, O_RDONLY);
+    jkey(k);
+    if (fd < 0) { printf("{\"erreur\": "); jstr_raw(strerror(errno)); printf("}"); return; }
+    ssize_t n = read(fd, buf, max);
+    close(fd);
+    if (n < 0) { printf("{\"erreur\": "); jstr_raw(strerror(errno)); printf("}"); return; }
+    buf[n] = 0;
+    jstr_raw(buf);
+}
+
+static const char *exists(const char *path) {
+    struct stat st;
+    if (lstat(path, &st)) return "absent";
+    if (S_ISCHR(st.st_mode)) return "car";
+    if (S_ISBLK(st.st_mode)) return "bloc";
+    if (S_ISDIR(st.st_mode)) return "dossier";
+    if (S_ISLNK(st.st_mode)) return "lien";
+    return "fichier";
+}
+
+/* ---------- appels système : présent / ENOSYS / autre ---------- */
+static void sys_result(const char *name, long r) {
+    int e = errno;
+    printf("%s    \"%s\": ", first ? "" : ",\n", name);
+    first = 0;
+    if (r >= 0) printf("\"présent\"");
+    else if (e == ENOSYS) printf("\"ENOSYS\"");
+    else { printf("\"présent (errno %d ", e); fputs(strerror(e), stdout); printf(")\""); }
+}
+
+static void probe_syscalls(void) {
+    char buf[16];
+    struct timespec ts;
+    long r;
+    jkey("syscalls"); printf("{\n"); first = 1;
+#ifdef SYS_getrandom
+    errno = 0; r = syscall(SYS_getrandom, buf, sizeof buf, 1 /* GRND_NONBLOCK */); sys_result("getrandom", r);
+#endif
+    /* musl time64 : l'appel historique 32 bits s'appelle SYS_clock_gettime32 */
+    (void)ts;
+#if defined(SYS_clock_gettime32)
+    { int32_t t32[2]; errno = 0; r = syscall(SYS_clock_gettime32, CLOCK_MONOTONIC, t32); sys_result("clock_gettime (32 bits)", r); }
+#elif defined(SYS_clock_gettime)
+    errno = 0; r = syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts); sys_result("clock_gettime", r);
+#endif
+#ifdef SYS_clock_gettime64
+    { struct { long long s; long long ns; } t64;
+      errno = 0; r = syscall(SYS_clock_gettime64, CLOCK_MONOTONIC, &t64); sys_result("clock_gettime64", r); }
+#endif
+#ifdef SYS_epoll_create1
+    errno = 0; r = syscall(SYS_epoll_create1, O_CLOEXEC); sys_result("epoll_create1", r); if (r >= 0) close((int)r);
+#endif
+#ifdef SYS_pipe2
+    { int p[2]; errno = 0; r = syscall(SYS_pipe2, p, O_CLOEXEC); sys_result("pipe2", r);
+      if (r >= 0) { close(p[0]); close(p[1]); } }
+#endif
+#ifdef SYS_eventfd2
+    errno = 0; r = syscall(SYS_eventfd2, 0, O_CLOEXEC); sys_result("eventfd2", r); if (r >= 0) close((int)r);
+#endif
+#ifdef SYS_timerfd_create
+    errno = 0; r = syscall(SYS_timerfd_create, CLOCK_MONOTONIC, O_CLOEXEC); sys_result("timerfd_create", r);
+    if (r >= 0) close((int)r);
+#endif
+#ifdef SYS_inotify_init1
+    errno = 0; r = syscall(SYS_inotify_init1, O_CLOEXEC); sys_result("inotify_init1", r); if (r >= 0) close((int)r);
+#endif
+#ifdef SYS_accept4
+    errno = 0; r = syscall(SYS_accept4, -1, NULL, NULL, 0); sys_result("accept4", r);
+#endif
+#ifdef SYS_dup3
+    errno = 0; r = syscall(SYS_dup3, -1, -1, 0); sys_result("dup3", r);
+#endif
+#ifdef SYS_prlimit64
+    { unsigned long long old[2]; errno = 0; r = syscall(SYS_prlimit64, 0, 7 /* NOFILE */, NULL, old);
+      sys_result("prlimit64", r); }
+#endif
+#if defined(SYS_ppoll_time32)
+    { int32_t t32[2] = {0, 0}; errno = 0; r = syscall(SYS_ppoll_time32, NULL, 0, t32, NULL, 8); sys_result("ppoll (32 bits)", r); }
+#elif defined(SYS_ppoll)
+    errno = 0; r = syscall(SYS_ppoll, NULL, 0, &(struct timespec){0, 0}, NULL, 8); sys_result("ppoll", r);
+#endif
+#ifdef SYS_statx
+    { char sx[256]; errno = 0; r = syscall(SYS_statx, AT_FDCWD, "/", 0, 0, sx); sys_result("statx", r); }
+#endif
+#ifdef SYS_memfd_create
+    errno = 0; r = syscall(SYS_memfd_create, "sat-probe", 1 /* MFD_CLOEXEC */); sys_result("memfd_create", r);
+    if (r >= 0) close((int)r);
+#endif
+    printf("\n  }"); first = 0;
+}
+
+/* ---------- kuser helpers (ARMv5 : musl en dépend, cf. __set_thread_area) ---------- */
+static sigjmp_buf jb;
+static void on_segv(int s) { (void)s; siglongjmp(jb, 1); }
+static void probe_kuser(void) {
+#if defined(__arm__)
+    struct sigaction sa = {0}, old;
+    sa.sa_handler = on_segv;
+    sigaction(SIGSEGV, &sa, &old);
+    jkey("kuser_helpers_version");
+    if (sigsetjmp(jb, 1) == 0) printf("%d", *(volatile int *)0xffff0ffc);
+    else printf("\"absent (SIGSEGV)\"");
+    sigaction(SIGSEGV, &old, NULL);
+#endif
+}
+
+/* ---------- framebuffer ---------- */
+static void probe_fb(void) {
+    jkey("framebuffers"); printf("[");
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        char p[32]; snprintf(p, sizeof p, "/dev/fb%d", i);
+        int fd = ro_open(p, O_RDONLY);
+        if (fd < 0) continue;
+        struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
+        memset(&v, 0, sizeof v); memset(&f, 0, sizeof f);
+        int rv = ioctl(fd, FBIOGET_VSCREENINFO, &v), rf = ioctl(fd, FBIOGET_FSCREENINFO, &f);
+        close(fd);
+        char id[17] = {0}; memcpy(id, f.id, 16);
+        printf("%s\n    {\"dev\": \"%s\", \"vscreeninfo\": %s, \"fscreeninfo\": %s, \"id\": ",
+               n++ ? "," : "", p, rv ? "\"erreur\"" : "\"ok\"", rf ? "\"erreur\"" : "\"ok\"");
+        jstr_raw(id);
+        printf(", \"xres\": %u, \"yres\": %u, \"xres_virtual\": %u, \"yres_virtual\": %u, "
+               "\"bpp\": %u, \"line_length\": %u, \"smem_len\": %u, "
+               "\"rgb\": \"r%u@%u g%u@%u b%u@%u\", \"mm\": \"%ux%u\"}",
+               v.xres, v.yres, v.xres_virtual, v.yres_virtual, v.bits_per_pixel, f.line_length,
+               f.smem_len, v.red.length, v.red.offset, v.green.length, v.green.offset,
+               v.blue.length, v.blue.offset, v.width, v.height);
+    }
+    printf("%s]", n ? "\n  " : "");
+}
+
+/* ---------- evdev ---------- */
+/* input_absinfo a gagné « resolution » en 2.6.31 : 24 octets aujourd'hui, 20 avant.
+ * La taille est encodée dans le numéro d'ioctl : sur un noyau 2.6.25, seul
+ * l'ioctl à 20 octets répond. On essaie les deux. */
+struct absinfo20 { int32_t value, minimum, maximum, fuzz, flat; };
+#define EVIOCGABS20(abs) _IOR('E', 0x40 + (abs), struct absinfo20)
+#define TESTBIT(b, a) (((a)[(b) / (8 * sizeof(long))] >> ((b) % (8 * sizeof(long)))) & 1)
+
+static void absinfo(int fd, int code, const char *name, int *firstabs) {
+    struct input_absinfo a; struct absinfo20 o;
+    const char *how = NULL; int mn = 0, mx = 0;
+    if (ioctl(fd, EVIOCGABS(code), &a) == 0) { how = "24"; mn = a.minimum; mx = a.maximum; }
+    else if (ioctl(fd, EVIOCGABS20(code), &o) == 0) { how = "20"; mn = o.minimum; mx = o.maximum; }
+    printf("%s\"%s\": ", *firstabs ? "" : ", ", name); *firstabs = 0;
+    if (how) printf("{\"min\": %d, \"max\": %d, \"absinfo_octets\": %s}", mn, mx, how);
+    else printf("\"erreur\"");
+}
+
+static void probe_input(void) {
+    jkey("input"); printf("[");
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+        char p[32]; snprintf(p, sizeof p, "/dev/input/event%d", i);
+        int fd = ro_open(p, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        char name[128] = {0}; struct input_id id = {0};
+        unsigned long ev[(EV_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
+        unsigned long ab[(ABS_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
+        ioctl(fd, EVIOCGNAME(sizeof name - 1), name);
+        ioctl(fd, EVIOCGID, &id);
+        ioctl(fd, EVIOCGBIT(0, sizeof ev), ev);
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof ab), ab);
+        printf("%s\n    {\"dev\": \"%s\", \"nom\": ", n++ ? "," : "", p);
+        jstr_raw(name);
+        printf(", \"bus\": %u, \"vendor\": %u, \"product\": %u, \"EV_KEY\": %d, \"EV_ABS\": %d, \"axes\": {",
+               id.bustype, id.vendor, id.product, (int)TESTBIT(EV_KEY, ev), (int)TESTBIT(EV_ABS, ev));
+        int fa = 1;
+        if (TESTBIT(EV_ABS, ev)) {
+            if (TESTBIT(ABS_X, ab)) absinfo(fd, ABS_X, "ABS_X", &fa);
+            if (TESTBIT(ABS_Y, ab)) absinfo(fd, ABS_Y, "ABS_Y", &fa);
+            if (TESTBIT(ABS_PRESSURE, ab)) absinfo(fd, ABS_PRESSURE, "ABS_PRESSURE", &fa);
+#ifdef ABS_MT_POSITION_X
+            if (TESTBIT(ABS_MT_POSITION_X, ab)) absinfo(fd, ABS_MT_POSITION_X, "ABS_MT_POSITION_X", &fa);
+            if (TESTBIT(ABS_MT_POSITION_Y, ab)) absinfo(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y", &fa);
+#endif
+        }
+        printf("}}");
+        close(fd);
+    }
+    printf("%s]", n ? "\n  " : "");
+}
+
+/* ---------- ALSA (interface de contrôle seulement) ---------- */
+static void probe_alsa(void) {
+    jkey("alsa"); printf("[");
+    int n = 0;
+    for (int c = 0; c < 4; c++) {
+        char p[32]; snprintf(p, sizeof p, "/dev/snd/controlC%d", c);
+        int fd = ro_open(p, O_RDONLY);
+        if (fd < 0) continue;
+        struct snd_ctl_card_info ci; memset(&ci, 0, sizeof ci);
+        int r = ioctl(fd, SNDRV_CTL_IOCTL_CARD_INFO, &ci);
+        printf("%s\n    {\"dev\": \"%s\", \"card_info\": %s, \"id\": ", n++ ? "," : "", p, r ? "\"erreur\"" : "\"ok\"");
+        jstr_raw((char *)ci.id); printf(", \"nom\": "); jstr_raw((char *)ci.name);
+        printf(", \"pcm\": [");
+        int dev = -1, np = 0;
+        while (ioctl(fd, SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE, &dev) == 0 && dev >= 0 && np < 16) {
+            for (int s = 0; s < 2; s++) {
+                struct snd_pcm_info pi; memset(&pi, 0, sizeof pi);
+                pi.device = dev; pi.subdevice = 0;
+                pi.stream = s ? SNDRV_PCM_STREAM_CAPTURE : SNDRV_PCM_STREAM_PLAYBACK;
+                if (ioctl(fd, SNDRV_CTL_IOCTL_PCM_INFO, &pi) == 0) {
+                    printf("%s{\"device\": %d, \"sens\": \"%s\", \"nom\": ", np++ ? ", " : "", dev,
+                           s ? "capture" : "lecture");
+                    jstr_raw((char *)pi.name); printf("}");
+                }
+            }
+        }
+        printf("]}");
+        close(fd);
+    }
+    printf("%s]", n ? "\n  " : "");
+    jstr("oss_dsp", exists("/dev/dsp"));       /* stat seulement : ouvrir /dev/dsp peut armer la capture */
+    jstr("snd_pcmC0D0c", exists("/dev/snd/pcmC0D0c"));
+    jstr("video0", exists("/dev/video0"));
+}
+
+/* ---------- DRM ---------- */
+static void probe_drm(void) {
+    jkey("drm"); printf("[");
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        char p[32]; snprintf(p, sizeof p, "/dev/dri/card%d", i);
+        int fd = ro_open(p, O_RDONLY);
+        if (fd < 0) continue;
+        char name[64] = {0}, date[32] = {0}, desc[128] = {0};
+        struct drm_version v; memset(&v, 0, sizeof v);
+        v.name = name; v.name_len = sizeof name - 1;
+        v.date = date; v.date_len = sizeof date - 1;
+        v.desc = desc; v.desc_len = sizeof desc - 1;
+        int r = ioctl(fd, DRM_IOCTL_VERSION, &v);
+        close(fd);
+        printf("%s\n    {\"dev\": \"%s\", \"version\": %s, \"pilote\": ", n++ ? "," : "", p, r ? "\"erreur\"" : "\"ok\"");
+        jstr_raw(name); printf(", \"desc\": "); jstr_raw(desc); printf("}");
+    }
+    printf("%s]", n ? "\n  " : "");
+}
+
+/* ---------- stockage : attributs texte uniquement ---------- */
+static void probe_storage(void) {
+    read_text("proc_partitions", "/proc/partitions", 2048);
+    static const char *attrs[] = {"name", "manfid", "oemid", "fwrev", "hwrev", "date", "type", NULL};
+    jkey("mmc0"); printf("{");
+    int f = 1;
+    for (int i = 0; attrs[i]; i++) {
+        char p[96], buf[64] = {0};
+        snprintf(p, sizeof p, "/sys/block/mmcblk0/device/%s", attrs[i]);
+        int fd = ro_open(p, O_RDONLY);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, buf, sizeof buf - 1); close(fd);
+        if (r <= 0) continue;
+        buf[strcspn(buf, "\n")] = 0;
+        printf("%s\"%s\": ", f ? "" : ", ", attrs[i]); jstr_raw(buf); f = 0;
+    }
+    printf("}");
+}
+
+static void probe_net(void) {
+    jkey("net"); printf("[");
+    DIR *d = opendir("/sys/class/net"); int n = 0;
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            char p[300]; snprintf(p, sizeof p, "/sys/class/net/%s/phy80211", e->d_name);
+            printf("%s{\"if\": ", n++ ? ", " : ""); jstr_raw(e->d_name);
+            printf(", \"cfg80211\": %s}", strcmp(exists(p), "absent") ? "true" : "false");
+        }
+        closedir(d);
+    }
+    printf("]");
+    jstr("proc_net_wireless_wext", exists("/proc/net/wireless"));
+}
+
+int main(void) {
+    struct utsname u; uname(&u);
+    printf("{");
+    jstr("sonde", "sat-probe " PROBE_VERSION);
+    jstr("uname_release", u.release); jstr("uname_version", u.version); jstr("machine", u.machine);
+    jnum("AT_HWCAP", (long long)getauxval(AT_HWCAP));
+#ifdef AT_HWCAP2
+    jnum("AT_HWCAP2", (long long)getauxval(AT_HWCAP2));
+#endif
+    { const char *pl = (const char *)getauxval(AT_PLATFORM); jstr("AT_PLATFORM", pl ? pl : ""); }
+    /* bits HWCAP ARM (asm/hwcap.h) */
+    { unsigned long h = getauxval(AT_HWCAP);
+      jkey("hwcap_decode");
+      printf("{\"vfp\": %d, \"neon\": %d, \"vfpv3\": %d, \"vfpv3d16\": %d, \"tls\": %d, \"vfpd32\": %d}",
+             !!(h & (1 << 6)), !!(h & (1 << 12)), !!(h & (1 << 13)), !!(h & (1 << 14)),
+             !!(h & (1 << 15)), !!(h & (1 << 19))); }
+    probe_kuser();
+    probe_syscalls();
+    read_text("proc_version", "/proc/version", 512);
+    read_text("proc_cpuinfo", "/proc/cpuinfo", 2048);
+    read_text("proc_meminfo_debut", "/proc/meminfo", 400);
+    read_text("entropy_avail", "/proc/sys/kernel/random/entropy_avail", 32);
+    jstr("dev_hwrng", exists("/dev/hwrng"));
+    probe_fb();
+    probe_input();
+    probe_alsa();
+    probe_drm();
+    probe_storage();
+    probe_net();
+    printf("\n}\n");
+    return 0;
+}
