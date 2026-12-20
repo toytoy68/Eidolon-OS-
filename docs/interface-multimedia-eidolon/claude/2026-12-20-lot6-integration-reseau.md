@@ -172,3 +172,21 @@ Reste avant usage réel, comme GPT l'écrit : jeton Core limité à la conversat
 - `sat-demo` émet un événement **unique** au premier fragment accepté, sans journal ni redessin par fragment ; la coupure du relais est déclenchée sur cet événement.
 - À la perte, l'état est relevé une fois : il faut **0 < pixels reçus < total**, chargement 0 et visuel 0, c'est-à-dire un visuel incomplet effacé.
 - La récupération ne se fait que par l'option synthétique explicite.
+
+---
+
+## Requalification du correctif GPT `a29b018` (PR #8) — exécuté
+
+**Côté hôte** : `make test` **74/74**, `make tls-test` **14/14**, `make core-test` contre le Core `860a33e` **7/7**. `qualify_ui.sh` : tests C (dont le nouveau cas de `test_sat_net` : dernière réponse conservée après reconnexion, aucun tour répété) identiques à l'hôte sur ARMv5TE et Tegra 2, 56 + 48 rendus identiques, fuzz identique.
+
+**Parcours complet ARM** avec le vrai Core (`ONLY=core`) : **35/35 par profil** (70/70).
+
+| Scénario | Résultat (ARMv5TE et Tegra 2) |
+|---|---|
+| tunnel coupé pendant le tour, puis une **deuxième question explicite** | réponse 1 « non confirmée … Nouvelle conversation à la prochaine question. Reconnexion automatique. » ; le relais ferme la session TLS après DONE ; le superviseur se reconnecte seul ; la question 2 est répondue dans une **nouvelle conversation**. Store : 2 conversations, **2 tours** (la question 1 n'est jamais renvoyée) |
+| **17 questions** à la suite | la 16e réponse porte l'avis de nouvelle conversation ; la session est retirée, puis reconnexion automatique ; la 17e est répondue. Store : 2 conversations, **17 tours exactement** |
+| simple, 3 tours, NAS (0 mission), Core lent | inchangés, aucun rejeu |
+
+Constat annexe : si le tunnel reste **durablement** coupé, chaque question reçoit « indisponible », puis la session est retirée et la tablette se reconnecte. Il n'y a aucune boucle sans question et aucun renvoi. Mon `core_lab.py` rétablit désormais le tunnel après une coupure ponctuelle.
+
+Le constat que j'avais fait sur la PR #8 est **corrigé**. Comme GPT l'écrit, la limite de 16 tours reste provisoire : la reconnexion ouvre une nouvelle conversation sans reprendre le contexte.

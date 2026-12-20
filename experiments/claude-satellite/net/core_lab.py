@@ -12,7 +12,8 @@ GPT (non modifié) avec --core-chat-lab. Aucun Pi, aucun Core en service.
 Modèle simulé, déclencheurs (tout le reste : SimulatedDialogueModel) :
   « Patiente »  : répond après 6 s (WAIT prolongé, mesure de fluidité)
   « Coupure »   : coupe le « tunnel » 0,5 s après réception, répond 2 s plus tard
-                  (réponse enregistrée par le Core mais perdue pour la tablette)
+                  (réponse enregistrée par le Core mais perdue pour la tablette),
+                  puis rétablit le tunnel (coupure ponctuelle)
 Usage : core_lab.py CORE_SRC GPT_DIR WORKDIR TABLET_CERT
 Écrit « PRÊT PORT » sur stdout ; à SIGTERM, écrit le bilan du Store :
   BILAN conversations=N tours=N missions=N"""
@@ -38,7 +39,7 @@ class LabModel(SimulatedDialogueModel):
         if "Patiente" in text:
             time.sleep(6)
         if "Coupure" in text:
-            time.sleep(0.5); cut.set(); time.sleep(2)
+            time.sleep(0.5); cut.set(); time.sleep(2); cut.clear()   # tunnel rétabli ensuite (coupure ponctuelle)
         return super().reply(text, *a, **k)
 
 core_api = api.ConversationAPI(runtime, dialogue_model=LabModel(runtime.catalog))

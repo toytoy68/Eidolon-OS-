@@ -211,26 +211,33 @@ done
 # --- parcours CHAT vers le VRAI code de l'API Core (PR #8), Core éphémère, modèle simulé ---
 if [ -n "${CORE_SRC:-}" ] && [ "$ONLY" != base ]; then
   for n in $PROFILS; do
-    for q in "nominal:Bonjour:Core .labo.:tours=1 missions=0 types=ANSWER" \
-             "multitour:Bonjour || Diagnostique le nas. || Merci:Core .labo.:conversations=1 tours=3 missions=0 types=ANSWER,PROPOSAL," \
-             "nas:Diagnostique le nas.:Aucune action ex..cut..e:tours=1 missions=0 types=PROPOSAL" \
-             "patiente:Patiente un peu:Core .labo.:tours=1 missions=0" \
-             "coupure:Coupure du tunnel || Bonjour:non confirm..e:tours=1 missions=0"; do
-      t=${q%%:*}; r=${q#*:}; txt=${r%%:*}; r=${r#*:}; ans=${r%%:*}; bil=${r#*:}
+    # nom:questions:réponse 1:bilan Store:sessions WELCOME attendues
+    for q in "nominal:Bonjour:Core .labo.:conversations=1 tours=1 missions=0 types=ANSWER:1" \
+             "multitour:Bonjour || Diagnostique le nas. || Merci:Core .labo.:conversations=1 tours=3 missions=0 types=ANSWER,PROPOSAL,:1" \
+             "nas:Diagnostique le nas.:Aucune action ex..cut..e:conversations=1 tours=1 missions=0 types=PROPOSAL:1" \
+             "patiente:Patiente un peu:Core .labo.:conversations=1 tours=1 missions=0:1" \
+             "coupure:Coupure du tunnel || Bonjour:non confirm..e.*Reconnexion automatique:conversations=2 tours=2 missions=0:2" \
+             "seize:Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour || Bonjour:Core .labo.:conversations=2 tours=17 missions=0:2"; do
+      t=${q%%:*}; r=${q#*:}; txt=${r%%:*}; r=${r#*:}; ans=${r%%:*}; r=${r#*:}; bil=${r%%:*}; wel=${r#*:}
       mkdir -p "core-$n-$t"; cp ca.crt eidolon-pi-lab.crt eidolon-pi-lab.key "core-$n-$t/"
       python3 "$HERE/core_lab.py" "$CORE_SRC" "$G" "$W/core-$n-$t" tablet-lab.crt >"core-$n-$t.out" 2>"core-$n-$t.err" & CL=$!; PIDS="$PIDS $CL"
       for i in $(seq 100); do grep -q "^PRÊT" "core-$n-$t.out" 2>/dev/null && break; sleep 0.1; done
       CP=$(sed -n 's/^PRÊT //p' "core-$n-$t.out")
       [ -n "$CP" ] || { ko "$n-core-$t : Core de labo non démarré" "core-$n-$t.err"; continue; }
-      NOEV=1; PAGE=6; run "$n-core-$t" $n "${CORE_S:-18}" "$CP" "./netd-$n.sh" --lab-chat "$txt"; common "$n-core-$t"; NOEV=; PAGE=
+      NOEV=1; PAGE=6; cs=${CORE_S:-18}; [ "$t" = seize ] && cs=${SEIZE_S:-45}; run "$n-core-$t" $n "$cs" "$CP" "./netd-$n.sh" --lab-chat "$txt"; common "$n-core-$t"; NOEV=; PAGE=
       kill -TERM $CL; wait $CL 2>/dev/null || true
       want "$n-core-$t" "réponse 1 : .*$ans" "réponse affichée ($(sed -n 's/.*réponse 1 : \(.\{0,60\}\).*/\1/p' "$n-core-$t.log"))"
       if grep -q "BILAN.*$bil" "core-$n-$t.out"; then ok "$n-core-$t : Store Core : $(sed -n 's/^BILAN //p' "core-$n-$t.out")"
       else ko "$n-core-$t : bilan Core attendu « $bil »" "core-$n-$t.out"; fi
-      want "$n-core-$t" "WELCOME 1, échecs 0" "une seule session TLS, aucun échec de transport (pas de réémission)"
+      if [ "$wel" = 1 ]; then want "$n-core-$t" "WELCOME 1, échecs 0" "une seule session TLS, aucun échec de transport"
+      else want "$n-core-$t" "WELCOME $wel," "session Core retirée par le relais → reconnexion automatique ($wel sessions)"; fi
       if grep -q "rejeu SYNTHÉTIQUE" "$n-core-$t.log"; then ko "$n-core-$t : rejeu actif vers le Core" "$n-core-$t.log"; else ok "$n-core-$t : aucun rejeu de question vers le Core"; fi
-      if [ "$t" = coupure ]; then   # constat (pas un échec du banc) : la session reste ouverte mais le chat est bloqué
-        echo "  [$n-core-coupure] question 2 après la coupure → $(sed -n 's/.*réponse 2 : \(.\{0,70\}\).*/\1/p' "$n-core-$t.log")"
+      if [ "$t" = coupure ]; then   # correctif GPT a29b018 : nouvelle conversation après reconnexion, question 1 jamais renvoyée
+        want "$n-core-$t" "réponse 2 : Core .labo. : Je peux" "question 2 (explicite) répondue dans une nouvelle conversation"
+      fi
+      if [ "$t" = seize ]; then
+        want "$n-core-$t" "réponse 16 : .*Nouvelle conversation" "16e réponse : avis de nouvelle conversation"
+        want "$n-core-$t" "réponse 17 : Core .labo." "17e question répondue après reconnexion automatique"
       fi
       if [ "$t" = multitour ]; then
         grep -q "réponse 3 : " "$n-core-$t.log" && ok "$n-core-$t : trois tours successifs dans la même conversation Core" || ko "$n-core-$t : 3 réponses attendues" "$n-core-$t.log"

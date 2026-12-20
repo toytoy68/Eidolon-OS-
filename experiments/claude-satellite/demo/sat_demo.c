@@ -204,10 +204,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[sat-demo] labo chat : capacité CHAT + VISUAL, arène %zu octets\n", sizeof arena);
     }
     /* plusieurs questions séparées par « || », posées l'une après l'autre (conversation multi-tours) */
-    char lab_q[8][PANEL_CHAT_PROMPT + 1]; int lab_n = 0, lab_i = 0; uint64_t lab_next = 0;
+    char lab_q[20][PANEL_CHAT_PROMPT + 1]; int lab_n = 0, lab_i = 0; uint64_t lab_next = 0;
     if (lab_chat) {
         const char *q = lab_chat;
-        while (*q && lab_n < 8) {
+        while (*q && lab_n < 20) {
             const char *e = strstr(q, " || "); size_t l = e ? (size_t)(e - q) : strlen(q);
             if (l > PANEL_CHAT_PROMPT) return usage();
             memcpy(lab_q[lab_n], q, l); lab_q[lab_n++][l] = 0; q = e ? e + 4 : q + l;
