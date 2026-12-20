@@ -169,6 +169,11 @@ int main(int argc, char **argv) {
 
     /* connexion non bloquante bornée */
     int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (s < 0 && errno == EINVAL) {   /* noyau < 2.6.27 : repli vérifié */
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        int fl = s < 0 ? -1 : fcntl(s, F_GETFL);
+        if (s >= 0 && (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) || fcntl(s, F_SETFD, FD_CLOEXEC))) die(SAT_NETD_E_CONNECT, "socket non bloquant");
+    }
     if (s < 0) die(SAT_NETD_E_CONNECT, "socket");
     struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
     sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t)port); sa.sin_addr = ip;

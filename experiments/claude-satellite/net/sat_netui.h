@@ -32,13 +32,16 @@ typedef struct {
     pid_t pid;
     uint16_t session;
     uint64_t auth_deadline, spawned_ms;
-    pid_t zombies[16]; int nz;
+    pid_t zombies[16]; int nz;            /* pleine : aucun nouveau lancement */
     /* statistiques */
     unsigned spawns, auths, failures, reaped, welcomes;
     const char *last_reason;
 } SatNet;
 
-void satnet_init(SatNet *n, PanelState *panel, const SatNetCfg *cfg);
+/* 0 ou -1 (SIGPIPE n'a pas pu être ignoré : refuser le mode réseau). Ignore
+ * SIGPIPE pour TOUT le processus de l'interface : une écriture vers un
+ * travailleur disparu doit donner EPIPE (→ échec propre), jamais tuer l'UI. */
+int satnet_init(SatNet *n, PanelState *panel, const SatNetCfg *cfg);
 /* descripteur à surveiller en POLLIN (ou -1) */
 int satnet_fd(const SatNet *n);
 /* délai maximal avant le prochain appel utile, en ms */

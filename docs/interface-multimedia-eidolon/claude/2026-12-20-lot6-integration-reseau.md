@@ -73,3 +73,46 @@ Avec le code de la PR #6 :
 - l'initramfs reste sans réseau.
 
 Non couvert : la capacité CHAT n'est pas annoncée par `sat-demo --net` (affichage seul). Le flux CHAT par le travailleur sera qualifié quand on l'activera.
+
+---
+
+## Contre-revue GPT `7894711846` : défauts corrigés (exécuté)
+
+| Défaut / point GPT | Correction | Preuve |
+|---|---|---|
+| **SIGPIPE** : un travailleur qui ferme son tube après AUTH_OK tue l'interface (signal 13) | `satnet_init` ignore SIGPIPE pour tout le processus par `sigaction`, **vérifie** le réglage, et refuse le mode réseau en cas d'échec. Une écriture vers un travailleur disparu donne EPIPE, puis échec propre (SIGKILL, récolte, nouvel essai). | `test_netui` **T0** (témoin : SIGPIPE par défaut → interface tuée par le signal 13, ton constat reproduit) et **T1** (même course, interface vivante) |
+| **AUTH_OK tardif** accepté | délai d'authentification vérifié **avant** toute lecture, égalité comprise | **T2** : t = délai et délai + 1 ms → refus, client non démarré |
+| `fcntl(O_NONBLOCK)` non vérifiés | extrémités parent rendues non bloquantes **avant fork**, résultat vérifié ; en cas d'échec, aucun lancement et tout est fermé | **T3** (panne injectée par `--wrap=fcntl`) : aucun fork, aucun descripteur perdu |
+| `pipe2`, `SOCK_CLOEXEC`/`NONBLOCK` sur vieux noyau | repli `pipe` + `FD_CLOEXEC` vérifié (ENOSYS/EINVAL) ; même chose pour le socket du travailleur | **T4** (`pipe2` → ENOSYS) |
+| file de récolte pleine | aucun lancement tant qu'un PID n'est pas récolté (jamais de PID perdu) | **T5** |
+| métriques vides acceptées par `awk` | les deux métriques sont **obligatoires et numériques** | — |
+| appui final seulement | compteur de **fronts montants** de l'appui sur tout l'essai, qui doit valoir 0 | — |
+| dernière itération non mesurée | elle est comptée | — |
+| `exec 3>tfifo` non borné | ouverture lecture-écriture (`3<>`), qui ne bloque jamais, plus une borne globale du banc | — |
+
+Banc complet avec le code de la PR #7 : **114/114** (base 62 + chat/visuels 2 × 26, faux travailleurs inclus), itération max ≤ 13,6 ms, retard de réveil max ≤ 5,2 ms. `test_netui` : **6/6** sur l'hôte (ASan/UBSan), ARMv5TE et Tegra 2. Le témoin T1 était instable (course entre la fermeture des descripteurs du faux travailleur et l'écriture) ; une synchronisation par tube le rend déterministe : 15 exécutions sur 15 identiques sous QEMU.
+
+## Labo chat et visuels (PR #7) à travers le travailleur
+
+- Option de **banc** `sat-demo --lab-chat "question"` (`SAT_LAB` + `SAT_DEMO_NET` seulement) : `chat_capable` et arène de 150 Kio fixés **avant** `satnet_init`, comme demandé. Jamais dans l'image RAM.
+- Relais `--chat-lab --visual-lab` de GPT, non modifié. `relay_max.py` importe ce relais et remplace seulement l'image « détaillée » par un raster 320×240 multicolore, pour forcer le RAW maximal (3 658 fragments).
+
+Résultats ARMv5TE et Tegra 2 (sous QEMU) :
+- courbe, histogramme, image RLE, image RAW, et **RAW 320×240 complète** (76 800 pixels, CRC accepté) ;
+- **coupure du relais pendant le transfert maximal**, puis relance : perte détectée, reconnexion, aucun « chargement » resté bloqué, question reposée et image complète ;
+- invariants habituels sur tous ces essais : fluidité, aucun appui armé, travailleurs récoltés.
+
+**Point de mesure à retenir pour GPT** : ma première version du banc redessinait tout l'écran à chaque fragment (barre de progression). Le RAW maximal prenait alors **≈ 20 s** sous QEMU ; avec la cadence de rendu normale (≈ 6 Hz), il prend **≈ 2 s**. Sur la tablette, le coût du rendu dominera : la barre de progression doit rester à cadence bornée. Le débit réel (une requête en vol × 3 658 allers-retours TLS) reste à mesurer sur Archos. Si c'est trop lent, les pistes sont plusieurs fragments par réponse, ou des images plus petites ou plus compressibles côté Pi.
+
+## Qualification ARM du moteur visuel (PR #7, `039cce0`)
+
+`qualify-gpt/qualify_ui.sh` + `qualify_visual.c` (moteur non modifié) :
+- tests C de GPT : code 0 et sortie identique à l'hôte ;
+- 56 rendus classiques identiques ;
+- **48 rendus visuels** identiques à l'octet : courbes et histogrammes sur 3 unités (dont valeurs négatives), puissance, images RLE et RAW de 1×1, 320×1, 1×240, 64×40, 160×100 et 320×240, pages chat et agrandie, 800×480 et 1280×800 ;
+- **fuzz de 200 000 appels** sur les entrées réseau du raster (begin/chunk/end/graph/append/draw), empreinte identique hôte, ARMv5TE et Tegra 2, ASan/UBSan propre, **canaris de l'arène intacts** ;
+- `PanelState` : 3 440 o sur ARM.
+
+Revue des bornes (lecture du code) : la validation de tout un fragment avant écriture, le RLE borné par `total - offset - more`, les fragments ≤ 43 o multiples de la largeur d'un élément, l'image limitée à la capacité de l'arène, l'arithmétique de mise à l'échelle sans débordement (≤ 1280 × 240) et le refus de `attach` pendant une connexion sont **corrects** ; aucun défaut trouvé.
+
+Remarque sur mon harnais : ma première version tirait des nombres aléatoires dans les arguments d'un même appel. L'ordre d'évaluation dépend de l'ABI, d'où une fausse différence entre hôte et ARM. Les tirages se font désormais dans un ordre fixe.

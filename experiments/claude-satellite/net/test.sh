@@ -14,6 +14,8 @@ S=$1; MB=$2; G=$3; UI=$4; PROFILS=${5:-"armv5te armv7-d16"}
 HERE=$(cd "$(dirname "$0")" && pwd); X="$HERE/.."; GATE="python3 $X/neon-gate/isa_gate.py"
 W=$(mktemp -d); PIDS=""; TS=""
 trap 'for p in $PIDS; do kill $p 2>/dev/null || true; done; rm -rf "$W"' EXIT
+# borne globale du banc (revue GPT) : aucun blocage possible au-delà
+MAXS=${MAXS:-2400}; ( sleep "$MAXS"; echo "ÉCHEC : banc au-delà de $MAXS s" >&2; kill -TERM $$ ) 2>/dev/null & PIDS="$PIDS $!"
 LIMIT_MS=${LIMIT_MS:-150}     # borne de fluidité sous QEMU (itération max et retard max)
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 gate() { if "$@" >"$W/gate.log" 2>&1; then tail -1 "$W/gate.log"; else echo "ÉCHEC isa_gate :"; cat "$W/gate.log"; exit 1; fi; }
@@ -37,6 +39,11 @@ for n in $PROFILS; do
     if [ $n = armv5te ]; then gate $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/$b-$n"
     else gate $GATE --profile tegra2 "$W/$b-$n"; fi
   done
+  # tests déterministes du superviseur (SIGPIPE, AUTH_OK tardif, fcntl, pipe2, récolte)
+  $CC -std=c99 -O2 -Wall -Wextra -Werror -I"$G/net" -I"$UI" -I"$HERE" "$HERE/test_netui.c" "$G/net/sat_net.c" "$UI/panel.c" \
+    -Wl,--wrap=fcntl,--wrap=pipe2 -o "$W/test-netui-$n"
+  if timeout 120 qemu-arm -cpu "$CPU" "$W/test-netui-$n" >"$W/tnu.log" 2>&1; then echo "$n : $(grep RÉSUMÉ "$W/tnu.log")"
+  else echo "ÉCHEC test_netui ($n)"; cat "$W/tnu.log"; exit 1; fi
   for v in "" -lab -future; do printf '#!/bin/sh\nexec qemu-arm -cpu %s %s/sat-netd%s-%s "$@"\n' "$CPU" "$W" "$v" "$n" >"$W/netd$v-$n.sh"; chmod +x "$W/netd$v-$n.sh"; done
   printf '#!/bin/sh\nexec env SAT_NETD_LAB_DEV_RANDOM=%s/random.fifo python3 %s/../tls/enosys_getrandom.py qemu-arm -cpu %s %s/sat-netd-lab-%s "$@"\n' \
     "$W" "$HERE" "$CPU" "$W" "$n" >"$W/netd-blocked-$n.sh"; chmod +x "$W/netd-blocked-$n.sh"
@@ -60,9 +67,9 @@ PIN=$(openssl x509 -in eidolon-pi-lab.crt -pubkey -noout | openssl pkey -pubin -
 EMPTY=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 for v in "$ALLOW" "$PIN"; do [ ${#v} -eq 64 ] && [ "$v" != "$EMPTY" ] || { echo "ÉCHEC : empreinte de labo"; exit 1; }; done
 freeport() { python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])'; }
-relay() { python3 "$G/relay/pi_relay.py" --port "$1" --ca ca.crt --cert eidolon-pi-lab.crt --key eidolon-pi-lab.key \
-  --allow-client-sha256 "$ALLOW" >"relay-$1.out" 2>&1 & RP=$!; PIDS="$PIDS $RP"
-  for i in $(seq 50); do grep -q "EDL1 LAB TLS" "relay-$1.out" 2>/dev/null && return 0; sleep 0.1; done; echo "relais non démarré"; exit 1; }
+relay() { rport=$1; shift; python3 "$G/relay/pi_relay.py" --port "$rport" "$@" --ca ca.crt --cert eidolon-pi-lab.crt --key eidolon-pi-lab.key \
+  --allow-client-sha256 "$ALLOW" >"relay-$rport.out" 2>&1 & RP=$!; PIDS="$PIDS $RP"
+  for i in $(seq 50); do grep -q "EDL1 LAB TLS" "relay-$rport.out" 2>/dev/null && return 0; sleep 0.1; done; echo "relais non démarré"; cat "relay-$rport.out"; exit 1; }
 PORT=$(freeport); relay "$PORT"; RELAY=$RP
 # serveurs défaillants : muet après accept ; TLS mTLS complet puis muet
 MUTE=$(freeport); STALL=$(freeport); CLOSED=$(freeport)
@@ -100,26 +107,31 @@ run() { nm=$1; pr=$2; dur=$3; port=$4; wk=$5; shift 5
   rm -f "tfifo"; mkfifo tfifo
   timeout -k 5 $((dur + 30)) ${TS:-} qemu-arm -cpu "$cpu" "./sat-demo-net-$pr" --sim-fb 800x480:16:0 --input tfifo --seconds "$dur" \
     --net 127.0.0.1 "$port" eidolon-pi-lab ca.crt tablet-lab.crt tablet-lab.key "$PIN" --net-worker "$wk" "$@" >"$nm.log" 2>&1 & dp=$!
-  sleep 1; exec 3>tfifo
+  # lecture-écriture : l'ouverture ne bloque jamais, même si sat-demo n'ouvre pas la FIFO
+  sleep 1; exec 3<>tfifo
   python3 "$X/demo/make_events.py" --event-size 16 ev.bin >/dev/null
-  sleep 1; cat ev.bin >&3
+  sleep 1; [ -n "${NOEV:-}" ] || cat ev.bin >&3
   sleep $((dur - 1)); exec 3>&-
   set +e; wait $dp; rc=$?; set -e
   echo "  [$nm] $(grep -h 'boucle UI' "$nm.log" | sed 's/.*boucle UI : //')"
   echo "  [$nm] $(grep -h 'bilan' "$nm.log" | sed 's/.*bilan : //')"
 }
 # fluidité + invariants communs : code 0, page Parler atteinte, aucun appui armé, tous les travailleurs récoltés
-common() { nm=$1
+common() { nm=$1; pg=${PAGE:-1}
   [ "$rc" = 0 ] || { ko "$nm : code $rc" "$nm.log"; return; }
-  grep -q "page finale 1 appui 0" "$nm.log" || { ko "$nm : parcours tactile non abouti ou appui armé" "$nm.log"; return; }
+  grep -q "page finale $pg appui 0" "$nm.log" || { ko "$nm : page finale ≠ $pg ou appui actif" "$nm.log"; return; }
+  grep -q "appuis armés pendant l'essai : 0$" "$nm.log" || { ko "$nm : un appui a été armé pendant l'essai" "$nm.log"; return; }
   it=$(sed -n 's/.*max \([0-9.]*\) ms, >50.*/\1/p' "$nm.log"); lt=$(sed -n 's/.*retard de réveil max \([0-9.]*\) ms.*/\1/p' "$nm.log")
+  # métriques obligatoires et numériques : une absence n'est jamais un succès (revue GPT)
+  for v in "$it" "$lt"; do case $v in ''|*[!0-9.]*|*.*.*) ko "$nm : métrique de fluidité absente ou invalide (« $it » / « $lt »)" "$nm.log"; return;; esac; done
   awk -v a="$it" -v b="$lt" -v l="$LIMIT_MS" 'BEGIN{exit !(a+0 <= l && b+0 <= l)}' || { ko "$nm : fluidité (itération max $it ms, retard $lt ms > $LIMIT_MS)" "$nm.log"; return; }
   sp=$(sed -n 's/.*lancés \([0-9]*\),.*/\1/p' "$nm.log"); rp=$(sed -n 's/.*récoltés \([0-9]*\)\/.*/\1/p' "$nm.log")
   [ -n "$sp" ] && [ "$sp" = "$rp" ] || { ko "$nm : travailleurs non récoltés ($rp/$sp)" "$nm.log"; return; }
   ok "$nm : fluide (itération max $it ms, retard max $lt ms), parcours tactile OK, appui jamais armé, $rp/$sp récoltés"; }
 want() { nm=$1; pat=$2; d=$3; if grep -qE "$pat" "$nm.log"; then ok "$nm : $d"; else ko "$nm : $d (motif « $pat » absent)" "$nm.log"; fi; }
 
-for n in $PROFILS; do
+ONLY=${ONLY:-tout}
+[ "$ONLY" = chat ] || for n in $PROFILS; do
   run "$n-nominal" $n 8 "$PORT" "./netd-$n.sh"; common "$n-nominal"
   want "$n-nominal" "WELCOME : panneau connecté" "WELCOME après AUTH_OK"
   want "$n-nominal" "réseau : connecté 1, instantané 1, horloge 1" "instantané et horloge reçus"
@@ -155,6 +167,40 @@ for n in $PROFILS; do
   run "$n-alea-bloque" $n 7 "$PORT" "./netd-blocked-$n.sh" --net-setup-ms 3000; common "$n-alea-bloque"
   want "$n-alea-bloque" "délai (d'authentification dépassé|absolu dépassé)" "aléa bloqué (getrandom ENOSYS + /dev/random muet) → arrêt borné"
 done
+# --- labo chat et visuels (PR #7 de GPT), données fictives, relais --chat-lab --visual-lab ---
+VPORT=$(freeport); relay "$VPORT" --chat-lab --visual-lab
+[ "$ONLY" = base ] || for n in $PROFILS; do
+  for q in "courbe:Montre la courbe solaire:visuel 2 reçu" "histogramme:Montre l'histogramme des températures:visuel 2 reçu" \
+           "image-rle:Montre une image de la maison:visuel 3 reçu" "image-raw:Montre une image détaillée:visuel 3 reçu"; do
+    t=${q%%:*}; r=${q#*:}; txt=${r%%:*}; pat=${r#*:}
+    NOEV=1; PAGE=6; run "$n-chat-$t" $n "${CHAT_S:-40}" "$VPORT" "./netd-$n.sh" --lab-chat "$txt"; common "$n-chat-$t"; NOEV=; PAGE=
+    want "$n-chat-$t" "$pat" "visuel reçu via le travailleur ($(sed -n 's/.*visuel [23] reçu en \([0-9]*\) ms.*/\1 ms/p' "$n-chat-$t.log"))"
+    want "$n-chat-$t" "réponse complète" "réponse complète, pixels et CRC acceptés"
+    want "$n-chat-$t" "échecs 0" "aucun échec de transport"
+  done
+  # image MAXIMALE 320×240 RAW (3 658 fragments), relais de GPT avec lab_detail agrandi (relay_max.py)
+  MX=$(freeport)
+  python3 "$HERE/relay_max.py" "$G/relay" --port "$MX" --chat-lab --visual-lab --ca ca.crt --cert eidolon-pi-lab.crt --key eidolon-pi-lab.key \
+    --allow-client-sha256 "$ALLOW" >"relay-max-$n.out" 2>&1 & RM=$!; PIDS="$PIDS $RM"
+  for i in $(seq 50); do grep -q "EDL1 LAB TLS" "relay-max-$n.out" 2>/dev/null && break; sleep 0.1; done
+  NOEV=1; PAGE=6; run "$n-chat-raw-max" $n "${MAX_S:-90}" "$MX" "./netd-$n.sh" --lab-chat "Montre une image détaillée"; common "$n-chat-raw-max"; NOEV=; PAGE=
+  want "$n-chat-raw-max" "visuel 3 reçu en [0-9]+ ms \(320x240\)" "image 320×240 RAW reçue ($(sed -n 's/.*visuel 3 reçu en \([0-9]*\) ms.*/\1 ms/p' "$n-chat-raw-max.log"))"
+  want "$n-chat-raw-max" "pixels 76800/76800" "76 800 pixels, CRC accepté"
+  want "$n-chat-raw-max" "échecs 0" "aucun échec de transport"
+  # perte PENDANT le transfert maximal : relais tué 0,7 s après la question, relancé 1,5 s plus tard
+  ( for i in $(seq 600); do grep -q "question envoyée" "$n-chat-perte.log" 2>/dev/null && break; sleep 0.05; done
+    sleep 0.7; grep -q "visuel 3 reçu" "$n-chat-perte.log" && echo "TROP TARD" >"cut-$n.flag"; kill $RM
+    sleep 1.5; python3 "$HERE/relay_max.py" "$G/relay" --port "$MX" --chat-lab --visual-lab --ca ca.crt --cert eidolon-pi-lab.crt \
+      --key eidolon-pi-lab.key --allow-client-sha256 "$ALLOW" >"relay-max2-$n.out" 2>&1 ) & PIDS="$PIDS $!"
+  NOEV=1; PAGE=6; run "$n-chat-perte" $n "${MAX_S:-90}" "$MX" "./netd-$n.sh" --lab-chat "Montre une image détaillée"; common "$n-chat-perte"; NOEV=; PAGE=
+  if [ -e "cut-$n.flag" ]; then ko "$n-chat-perte : la coupure est arrivée après la fin du transfert" "$n-chat-perte.log"; else ok "$n-chat-perte : coupure pendant le transfert"; fi
+  want "$n-chat-perte" "relais fermé|erreur de transport|délai de requête" "perte détectée pendant le transfert"
+  want "$n-chat-perte" "authentifiés [2-9]" "reconnexion après la perte"
+  want "$n-chat-perte" "chargement 0," "aucun chargement d'image resté bloqué"
+  want "$n-chat-perte" "visuel 3 reçu en [0-9]+ ms \(320x240\)" "question reposée et image complète après reconnexion"
+  pkill -f "relay_max.py $G/relay --port $MX" 2>/dev/null || true
+done
+[ "$ONLY" = chat ] && { [ -n "${KEEP_LOGS:-}" ] && cp "$W"/*.log "$KEEP_LOGS"/ 2>/dev/null; echo "RÉSUMÉ intégration réseau : réussis=$pass échoués=$fail (section chat seule)"; [ $fail -eq 0 ]; exit; }
 # faux travailleurs (indépendants de l'architecture du travailleur : interface ARMv5)
 P1=$(echo $PROFILS | cut -d' ' -f1)
 for m in mute die badtype short flood session unsolicited padding badframe stall; do

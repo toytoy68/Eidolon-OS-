@@ -45,12 +45,17 @@ static void fail(SatNet *n, uint64_t now, const char *why) {
     reap(n);
 }
 
-void satnet_init(SatNet *n, PanelState *panel, const SatNetCfg *cfg) {
+int satnet_init(SatNet *n, PanelState *panel, const SatNetCfg *cfg) {
     memset(n, 0, sizeof *n);
+    struct sigaction sa, cur; memset(&sa, 0, sizeof sa); sa.sa_handler = SIG_IGN; sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGPIPE, &sa, NULL) || sigaction(SIGPIPE, NULL, &cur) || cur.sa_handler != SIG_IGN) {
+        logm("SIGPIPE non neutralisé : mode réseau refusé", NULL); return -1;
+    }
     n->cfg = *cfg; n->panel = panel; n->rfd = n->wfd = -1; n->pid = -1;
     sat_client_init(&n->client, panel);
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
     n->session = (uint16_t)((t.tv_nsec ^ getpid()) | 1);
+    return 0;
 }
 
 int satnet_fd(const SatNet *n) { return n->state == SATNET_OFF ? -1 : n->rfd; }
@@ -60,21 +65,41 @@ int satnet_timeout(const SatNet *n, uint64_t now) {
     return 50;   /* délais client (2 s), ping (1 s) et auth. vérifiés au moins toutes les 50 ms */
 }
 
+/* pipe2 (noyau ≥ 2.6.27) ; repli pipe + FD_CLOEXEC vérifié si ENOSYS/EINVAL */
+static int mkpipe(int p[2]) {
+    if (!pipe2(p, O_CLOEXEC)) return 0;
+    if (errno != ENOSYS && errno != EINVAL) return -1;
+    if (pipe(p)) return -1;
+    if (fcntl(p[0], F_SETFD, FD_CLOEXEC) || fcntl(p[1], F_SETFD, FD_CLOEXEC)) { close(p[0]); close(p[1]); return -1; }
+    return 0;
+}
+static int set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL);
+    return fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) ? -1 : 0;
+}
+static void closep(int a[2], int b[2]) { close(a[0]); close(a[1]); close(b[0]); close(b[1]); }
+
 static void spawn(SatNet *n, uint64_t now) {
     int down[2], up[2];
-    if (pipe2(down, O_CLOEXEC)) { fail(n, now, "tube"); return; }
-    if (pipe2(up, O_CLOEXEC)) { close(down[0]); close(down[1]); fail(n, now, "tube"); return; }
+    if (n->nz >= (int)(sizeof n->zombies / sizeof n->zombies[0])) {   /* ne jamais perdre un PID à récolter */
+        sat_retry_failed(&n->retry, now); n->last_reason = "file de récolte pleine";
+        logm("file de récolte pleine : lancement différé", NULL); return;
+    }
+    if (mkpipe(down)) { fail(n, now, "tube"); return; }
+    if (mkpipe(up)) { close(down[0]); close(down[1]); fail(n, now, "tube"); return; }
+    /* extrémités PARENT non bloquantes AVANT fork, vérifiées : sinon aucun lancement */
+    if (set_nonblock(down[1]) || set_nonblock(up[0])) { closep(down, up); fail(n, now, "O_NONBLOCK refusé"); return; }
     n->session = (uint16_t)(n->session + 2) | 1;   /* nouvelle session : une réponse ancienne ne peut pas correspondre */
     char sess[8], setup[12];
     snprintf(sess, sizeof sess, "%u", n->session); snprintf(setup, sizeof setup, "%u", n->cfg.setup_ms);
     char *av[] = {(char *)n->cfg.worker, "--session", sess, "--setup-ms", setup, (char *)n->cfg.ip, (char *)n->cfg.port,
                   (char *)n->cfg.name, (char *)n->cfg.ca, (char *)n->cfg.cert, (char *)n->cfg.key, (char *)n->cfg.pin, NULL};
     pid_t p = fork();
-    if (p < 0) { close(down[0]); close(down[1]); close(up[0]); close(up[1]); fail(n, now, "fork"); return; }
+    if (p < 0) { closep(down, up); fail(n, now, "fork"); return; }
     if (p == 0) {   /* enfant : uniquement des appels sûrs après fork */
         if (dup2(down[0], SAT_IPC_FD_IN) < 0 || dup2(up[1], SAT_IPC_FD_OUT) < 0) _exit(127);
         for (int fd = 5; fd < 1024; fd++) close(fd);
-        signal(SIGPIPE, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);   /* le travailleur gère lui-même SIGPIPE */
         /* tablettes mono-cœur (Archos, Tegra 2 chargé) : la crypto du travailleur
          * passe après l'interface dans l'ordonnanceur */
         if (nice(10) < 0) { /* sans effet si refusé */ }
@@ -82,7 +107,6 @@ static void spawn(SatNet *n, uint64_t now) {
         _exit(127);
     }
     close(down[0]); close(up[1]);
-    fcntl(down[1], F_SETFL, O_NONBLOCK); fcntl(up[0], F_SETFL, O_NONBLOCK);
     n->pid = p; n->wfd = down[1]; n->rfd = up[0];
     n->state = SATNET_SPAWNED; n->spawns++; n->spawned_ms = now;
     n->auth_deadline = now + n->cfg.setup_ms + 500;   /* filet : le travailleur se borne lui-même à setup_ms */
@@ -128,6 +152,9 @@ void satnet_step(SatNet *n, uint64_t now, short revents) {
         if (now >= n->retry.next_ms) spawn(n, now);
         return;
     }
+    /* délai d'authentification vérifié AVANT toute lecture : un AUTH_OK déjà en
+     * file mais arrivé hors délai (UI retardée) est refusé, égalité comprise */
+    if (n->state == SATNET_SPAWNED && now >= n->auth_deadline) { fail(n, now, "délai d'authentification dépassé"); return; }
     /* au plus 4 enregistrements par itération : un travailleur bavard ne peut pas monopoliser l'interface */
     if (revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
         for (int k = 0; k < 4 && n->state != SATNET_OFF; k++) {
@@ -144,7 +171,6 @@ void satnet_step(SatNet *n, uint64_t now, short revents) {
             if (got > 0 || got == 0) { fail(n, now, got == 0 ? "travailleur terminé (EOF)" : "enregistrement en trop"); return; }
         }
     }
-    if (n->state == SATNET_SPAWNED && now >= n->auth_deadline) { fail(n, now, "délai d'authentification dépassé"); return; }
     if (n->state != SATNET_AUTH) return;
     SatFrame f;
     int late = n->client.pending && now >= n->client.deadline;

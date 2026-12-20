@@ -82,6 +82,9 @@ int main(int argc, char **argv) {
 #ifdef SAT_DEMO_NET
     SatNetCfg ncfg; memset(&ncfg, 0, sizeof ncfg); ncfg.worker = "/bin/sat-netd"; ncfg.setup_ms = 20000;
     int net = 0;
+#ifdef SAT_LAB
+    const char *lab_chat = NULL;   /* banc : question posée dès WELCOME (chat + visuels, données fictives) */
+#endif
 #endif
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -109,6 +112,9 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(a, "--net-worker") && v) ncfg.worker = argv[++i];
         else if (!strcmp(a, "--net-setup-ms") && v) ncfg.setup_ms = (unsigned)atoi(argv[++i]);
+#ifdef SAT_LAB
+        else if (!strcmp(a, "--lab-chat") && v) lab_chat = argv[++i];
+#endif
 #endif
         else return usage();
     }
@@ -186,7 +192,19 @@ int main(int argc, char **argv) {
     PanelState st; panel_init(&st, voice); panel_tick(&st, now);
 #ifdef SAT_DEMO_NET
     SatNet netw;
-    if (net) { satnet_init(&netw, &st, &ncfg); fprintf(stderr, "[sat-demo] réseau actif (travailleur %s, affichage seul)\n", ncfg.worker); }
+#ifdef SAT_LAB
+    /* labo chat/visuels (GPT 7894711846) : chat_capable et arène AVANT satnet_init ; jamais dans l'image RAM */
+    static uint16_t arena[PANEL_IMAGE_PIXELS];
+    if (lab_chat) {
+        if (!net) return usage();
+        st.chat_capable = 1;
+        if (panel_visual_attach(&st, arena, PANEL_IMAGE_PIXELS)) { fprintf(stderr, "arène visuelle refusée\n"); return 3; }
+        fprintf(stderr, "[sat-demo] labo chat : capacité CHAT + VISUAL, arène %zu octets\n", sizeof arena);
+    }
+    int chat_sent = 0, prev_visual = 0; uint64_t chat_t0 = 0; PanelChatPhase prev_phase = st.chat_phase;
+#endif
+    if (net && satnet_init(&netw, &st, &ncfg)) return 3;
+    if (net) { fprintf(stderr, "[sat-demo] réseau actif (travailleur %s, affichage seul)\n", ncfg.worker); }
 #endif
     if (demo) {   /* données SYNTHÉTIQUES, affichées comme telles par le moteur */
         panel_connect(&st, 1);
@@ -205,6 +223,7 @@ int main(int argc, char **argv) {
     int dirty = 1, eof = 0, lost = 0;
     /* mesure de fluidité : durée de chaque itération (hors attente) et retard de réveil */
     uint64_t it_n = 0, it_max = 0, it_sum = 0, late_max = 0, it_over50 = 0, t_wake = 0;
+    unsigned presses = 0; int prev_press = 0;   /* fronts montants de l'appui PTT sur tout l'essai */
     while (!stop) {
         SatEvent ev[16]; int n;
         if (replay) {
@@ -259,6 +278,27 @@ int main(int argc, char **argv) {
                 int was = st.connected, ws = st.has_snapshot;
                 satnet_step(&netw, now, pf[1].revents);
                 if (st.connected != was || st.has_snapshot != ws) dirty = 1;
+#ifdef SAT_LAB
+                if (lab_chat) {
+                    if (st.connected && !chat_sent && st.chat_phase != CHAT_BUSY) {
+                        st.page = PANEL_CHAT;
+                        if (!panel_chat_edit(&st, lab_chat) && !panel_chat_submit(&st)) {
+                            chat_sent = 1; chat_t0 = now; dirty = 1;
+                            fprintf(stderr, "[sat-demo] labo chat : question envoyée\n");
+                        }
+                    }
+                    if (st.chat_visual != prev_visual) {
+                        fprintf(stderr, "[sat-demo] visuel %d reçu en %llu ms (%ux%u)\n", st.chat_visual,
+                                (unsigned long long)(now - chat_t0), (unsigned)st.image_width, (unsigned)st.image_height);
+                        prev_visual = st.chat_visual; dirty = 1;
+                    }
+                    if (st.chat_phase != prev_phase) {
+                        if (st.chat_phase == CHAT_DONE) fprintf(stderr, "[sat-demo] réponse complète en %llu ms\n", (unsigned long long)(now - chat_t0));
+                        prev_phase = st.chat_phase; dirty = 1;
+                    }
+                    if (!st.connected && chat_sent && st.chat_phase != CHAT_BUSY && st.chat_phase != CHAT_DONE) chat_sent = 0;   /* reposer après reconnexion */
+                }
+#endif
             }
 #endif
         }
@@ -276,7 +316,13 @@ int main(int argc, char **argv) {
             if (stx.n % 50 == 0) stats_print(&stx, "intermédiaire");
             last_draw = now; dirty = 0;
         }
+        if (st.pressing && !prev_press) presses++;
+        prev_press = st.pressing;
         if (replay && eof) break;
+    }
+    if (t_wake) {   /* dernière itération comptée aussi */
+        uint64_t w = mono_us() - t_wake;
+        it_n++; it_sum += w; if (w > it_max) it_max = w; if (w > 50000) it_over50++;
     }
     if (lost) {
         /* jamais d'écran figé en état PTT : relâchement forcé du moteur puis une
@@ -290,10 +336,15 @@ int main(int argc, char **argv) {
 #ifdef SAT_DEMO_NET
     if (net) {
         fprintf(stderr, "[sat-demo] réseau : connecté %d, instantané %d, horloge %d\n", st.connected, netw.client.have_snapshot, netw.client.have_clock);
+#ifdef SAT_LAB
+        if (lab_chat) fprintf(stderr, "[sat-demo] chat : phase %d, visuel %d, chargement %d, pixels %zu/%u\n", (int)st.chat_phase,
+                              st.chat_visual, st.image_loading, (size_t)st.image_received, (unsigned)(st.image_width * st.image_height));
+#endif
         satnet_shutdown(&netw);
     }
 #endif
     fprintf(stderr, "[sat-demo] page finale %d appui %d%s\n", (int)st.page, st.pressing, lost ? " (périphérique perdu)" : "");
+    fprintf(stderr, "[sat-demo] appuis armés pendant l'essai : %u\n", presses);
 
     if (simulate && out) {   /* image du framebuffer simulé, tel qu'il serait affiché */
         FILE *f = fopen(out, "wb");

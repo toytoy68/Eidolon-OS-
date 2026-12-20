@@ -1,5 +1,6 @@
 #!/bin/sh
 # Requalification ARM du moteur graphique et du cœur EDL1 de GPT (Claude, 20/12/2026).
+# Visuels (PR #7) : qualify_visual.c si le moteur expose panel_visual_attach.
 # Usage : qualify_ui.sh SYSROOTS GPT_DIR     (GPT_DIR = experiments/gpt-satellite d'une extraction)
 # Pour ARMv5TE (arm926, sans VFP) et Tegra 2 (cortex-a9, VFPv3-D16, sans NEON) :
 #  - tests C de GPT (test_panel, test_sat_net) : code 0 et sortie identique à l'hôte ;
@@ -40,5 +41,12 @@ for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,ne
     if [ $rh != 0 ] || [ $ra != 0 ] || ! cmp -s "$W/h.ppm" "$W/a.ppm"; then d=$((d+1)); echo "  rendu différent : $a (codes $rh/$ra)"; fi
   done; done; done; done
   echo "  rendus : $k comparés, $d différents"; [ $d = 0 ] || fail=1
+  if grep -q panel_visual_attach "$G/ui/panel.h"; then   # visuels (PR #7) : rendus + fuzz des entrées raster
+    [ -x "$W/qv-host" ] || { gcc $FL -I"$G/ui" "$HERE/qualify_visual.c" "$G/ui/panel.c" -o "$W/qv-host"; "$W/qv-host" >"$W/qv-h"; }
+    "$S/$n/bin/musl-cc" $FL -I"$G/ui" "$HERE/qualify_visual.c" "$G/ui/panel.c" -o "$W/qv-$n"
+    set +e; qemu-arm -cpu "$cpu" "$W/qv-$n" >"$W/qv-a"; a=$?; set -e
+    if [ $a = 0 ] && cmp -s "$W/qv-h" "$W/qv-a"; then echo "  visuels : $(grep -c fnv= "$W/qv-a") rendus et fuzz 200 000 appels identiques à l'hôte, canaris intacts"
+    else echo "  visuels : ÉCHEC (code $a)"; diff "$W/qv-h" "$W/qv-a" | head; fail=1; fi
+  fi
 done
 [ $fail = 0 ] && echo "QUALIFICATION ARM : OK" || { echo "QUALIFICATION ARM : ÉCHEC"; exit 1; }
