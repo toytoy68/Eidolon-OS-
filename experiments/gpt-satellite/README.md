@@ -131,3 +131,8 @@ code du Core, avec modèle simulé, état vierge et certificats temporaires.
 pour les limites et prérequis. Le fichier `relay/core-bridge.example.json`
 est un exemple volontairement non utilisable ; ne commettre aucune clé ni
 configuration privée.
+
+Après un résultat non confirmé ou le 16e tour confirmé, le relais livre le
+texte et DONE, puis ferme la connexion. La supervision réseau se reconnecte ;
+la prochaine question volontaire ouvre une nouvelle conversation. Aucun rejeu
+automatique. Ce plafond de laboratoire ne remplace pas un quota par appareil.

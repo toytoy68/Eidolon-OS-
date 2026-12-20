@@ -61,7 +61,8 @@ de chemins, HTML, URL ni de code émis par le modèle.
   Liaison vérifiée : Store, conversation, client, clé, texte, numéro de
   séquence, SHA du tour préalable, ID/digest du tour et réponse. Pas de
   renvoi automatique après erreur, réponse perdue/pending ou délai dépassé.
-  Après échec, session bloquée pour chat, reconnexion explicite requise.
+  Après échec ou 16 tours confirmés, le relais livre le texte puis DONE et
+  ferme TLS ; la supervision doit se reconnecter sans rejeu automatique.
   **Une demande perdue peut déjà être enregistrée dans Core** ; tuer
   l'enfant ne garantit pas l'annulation distante. Core conserve son
   historique côté serveur (le banc utilise uniquement un Store éphémère).
@@ -135,3 +136,31 @@ automatiquement Eidolon. Si indisponible afficher un refus, pas de cloud.
 - Pas de vrai Pi, Core de production, LLM, SSH vers le domicile, ARM
   emulation ou tablette ; la qualification ARM et le contrôle de
   consommation restent à faire après intégration du worker Claude.
+
+## Correctif suite à la revue Claude (PR #8, 94cc933)
+- Le 16e tour reste un tour normal ; sa réponse comporte une notice de
+  reconnexion. Même notice après réponse non confirmée/indisponibilité.
+  Texte + notice restent bornés à 2048 octets UTF-8. Le relais envoie DONE
+  avant de fermer TLS et refuse toute requête après la clôture logique.
+  Aucun changement de EDL1. La nouvelle connexion crée une conversation
+  uniquement au prochain envoi volontaire. L'historique Core précédent
+  demeure dans son Store ; le contexte n'est pas repris dans la nouvelle
+  session. Le client C conserve la réponse déjà terminée lors de la
+  déconnexion. Une tentative pendant la transition peut échouer sans
+  rejeu ; une nouvelle qualification du superviseur ARM est nécessaire.
+- La lecture d'un tour devenu incertain n'attend plus wait(timeout=1).
+  On demande l'arrêt du processus sans perdre sa référence ; seul le
+  nettoyage de session attend la confirmation de fin. Si elle échoue,
+  l'identité reste en quarantaine. Le démarrage et les appels système
+  restent à mesurer sous charge réelle (pas une garantie temps réel).
+- Validation PC : deux suites C + 74 tests Python, 14 tests TLS et 7
+  essais Core isolé. Le banc Core provoque une perte de réponse du Core
+  après persistance du tour, vérifie la clôture et l'unicité de la question,
+  puis ouvre une autre conversation par un nouvel envoi explicite.
+  Le second test fait 16 tours puis un 17e volontaire dans une nouvelle
+  conversation. Le test C vérifie la conservation de DONE et l'absence
+  de requête CHAT spontanée après reconnexion.
+- Pas de test ARM supplémentaire sur ce correctif, ni Pi réel, déploiement,
+  flash, ou accès au Core en service. Les 16 tours limitent une session,
+  mais **ne remplacent pas** le quota inter-session par certificat,
+  ni les droits restreints côté Core ; ces garde-fous restent prérequis.

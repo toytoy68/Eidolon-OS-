@@ -201,6 +201,18 @@ static void chat_cases(void){
     assert(sat_client_next(&c,771,&r)==1&&r.type==SAT_CHAT_POLL);
     f=(SatFrame){.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=1,.data={2}};
     assert(!sat_client_accept(&c,772,&f)&&p.chat_phase==CHAT_DONE&&!c.chat_stage);
+    /* The Core relay may retire after an ordinary DONE. Preserve the final
+     * answer across disconnect and reconnect; never repeat a submitted turn. */
+    sat_client_close(&c);
+    assert(!p.connected&&p.chat_phase==CHAT_DONE&&p.chat_answer_len==2);
+    sat_client_start(&c,773);
+    assert(sat_client_next(&c,773,&r)==1&&r.type==SAT_HELLO);
+    f=(SatFrame){.type=SAT_WELCOME,.seq=r.seq,.len=2,.data={7,1}};
+    assert(!sat_client_accept(&c,774,&f)&&p.chat_phase==CHAT_DONE&&p.chat_answer_len==2);
+    fill(&p,&c,775);
+    assert(!sat_client_next(&c,780,&r));
+    assert(!panel_chat_edit(&p,"Suite explicite")&&!panel_chat_submit(&p));
+    assert(sat_client_next(&c,781,&r)==1&&r.type==SAT_CHAT_BEGIN);
     /* Malformed / wrong-sequence / unsolicited / oversized visual and UTF-8. */
     for(int k=0;k<9;k++){
         chat_begin(&p,&c);assert(sat_client_next(&c,18,&r)==1&&r.type==SAT_CHAT_POLL);

@@ -35,6 +35,7 @@ TURN = re.compile(r"t-[0-9a-f]{32}")
 SHA = re.compile(r"[0-9a-f]{64}")
 TOKEN = re.compile(r"ecc_[A-Za-z0-9_-]{43}")
 TEXT_UNCERTAIN = "Core (labo) : réponse non confirmée. Ne pas renvoyer automatiquement."
+TEXT_RECONNECT = "Nouvelle conversation à la prochaine question. Reconnexion automatique."
 TEXT_UNAVAILABLE = "Core (labo) : indisponible ou identité refusée. Aucun envoi de question confirmé."
 
 class BridgeError(ValueError):
@@ -241,34 +242,40 @@ class CoreJob:
     A child never inherits the EDL1 socket. Only local trusted code writes
     stdout, capped at MAX_PACKET; no Core response ever goes directly to stdout.
     """
-    def __init__(self, request, now):
-        data = json_bytes(request)
-        if len(data) >= MAX_PACKET:
-            raise BridgeError("job too large")
+    def __init__(self, now):
         self.deadline = now + JOB_SECONDS
         self.process = subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "--worker"],
                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
-        try:
-            if self.process.stdin.write(data) != len(data):
-                raise BridgeError("job input")
-            self.process.stdin.close()
-        except BaseException:
-            self.close()
-            raise
 
-    def close(self):
+    def send(self, request):
+        data = json_bytes(request)
+        if len(data) >= MAX_PACKET:
+            raise BridgeError("job too large")
+        if self.process.stdin.write(data) != len(data):
+            raise BridgeError("job input")
+        self.process.stdin.close()
+
+    def abort(self):
         if self.process.poll() is None:
             self.process.kill()
+
+    def close(self):
+        # Only the session teardown may wait for a live child.
         try:
+            self.abort()
             self.process.wait(timeout=1)
         finally:
-            if self.process.stdin and not self.process.stdin.closed:
-                self.process.stdin.close()
+            self.close_pipes()
+
+    def close_pipes(self):
+        if self.process.stdin and not self.process.stdin.closed:
+            self.process.stdin.close()
+        if self.process.stdout and not self.process.stdout.closed:
             self.process.stdout.close()
 
     def poll(self, now):
         if now >= self.deadline:
-            self.close()
+            self.abort()
             return {"ok":False,"answer":TEXT_UNCERTAIN.encode()}
         rc = self.process.poll()
         if rc is None:
@@ -292,8 +299,6 @@ class CoreJob:
             return result
         except (ValueError,TypeError,KeyError,UnicodeError):
             return {"ok":False,"answer":TEXT_UNCERTAIN.encode()}
-        finally:
-            self.close()
 
 class CoreConversation:
     def __init__(self, principal):
@@ -305,30 +310,52 @@ class CoreConversation:
         self.job = None
         self.blocked = False
 
+    @property
+    def retire(self):
+        return self.blocked or self.sequence >= MAX_TURNS
+
+    def final_notice(self, answer):
+        if not self.retire:
+            return answer
+        notice = ("\n" + TEXT_RECONNECT).encode()
+        if len(answer)+len(notice) > MAX_ANSWER:
+            suffix=b"\n[Reponse tronquee sur la tablette.]"
+            answer=answer[:MAX_ANSWER-len(notice)-len(suffix)].decode("utf-8","ignore").encode()+suffix
+        return answer+notice
+
     def start(self,prompt,now):
-        if self.job or self.blocked or self.sequence >= MAX_TURNS:
-            return "Core (labo) : session terminée. Reconnecte la tablette.".encode()
+        if self.job or self.retire:
+            return self.final_notice("Core (labo) : session terminée.".encode())
         request = {"principal":self.principal,"session_key":self.session_key,
                    "conversation":self.conversation,"sequence":self.sequence+1,
                    "previous":self.previous,"turn_key":"turn-"+secrets.token_hex(16),"prompt":prompt}
         try:
-            self.job = CoreJob(request,now)
+            # Keep ownership even when sending to the child fails.
+            self.job = CoreJob(now)
+            self.job.send(request)
         except (OSError,ValueError,subprocess.SubprocessError):
             self.blocked = True
-            return TEXT_UNAVAILABLE.encode()
+            return self.final_notice(TEXT_UNAVAILABLE.encode())
         return b""
 
     def poll(self,now):
         if not self.job:
             raise BridgeError("no job")
-        result = self.job.poll(now)
-        if result is None:
-            return None
-        self.job = None
+        try:
+            result = self.job.poll(now)
+            if result is None:
+                return None
+            # poll() reaps an exited child; do not wait here for a child
+            # that did not exit after being killed. Retain it for teardown.
+            if self.job.process.poll() is not None:
+                self.job.close_pipes()
+                self.job = None
+        except (OSError,ValueError,subprocess.SubprocessError):
+            result = {"ok":False,"answer":TEXT_UNCERTAIN.encode()}
         if result["ok"]:
             if result["sequence"] != self.sequence+1 or (self.conversation is not None and self.conversation != result["conversation"]):
                 self.blocked = True
-                return TEXT_UNCERTAIN.encode()
+                return self.final_notice(TEXT_UNCERTAIN.encode())
             self.conversation = result["conversation"]
             self.sequence = result["sequence"]
             self.previous = result["previous"]
@@ -336,7 +363,7 @@ class CoreConversation:
             # Result might have been persisted after timeout or disconnect.
             # Do not silently resume or replay a turn through a new job.
             self.blocked = True
-        return result["answer"]
+        return self.final_notice(result["answer"])
 
     def close(self):
         if self.job:

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"relay"))
 import core_bridge as b
@@ -169,7 +170,60 @@ class BridgeTests(unittest.TestCase):
             self.assertIn(b"non confirm",conv.poll(t+b.JOB_SECONDS))
             self.assertTrue(conv.blocked)
             self.assertIn(b"session termin",conv.start(PROMPT,t+b.JOB_SECONDS+1))
+            conv.close()
             self.assertIsNone(conv.job)
+
+    def test_job_timeout_poll_does_not_wait_and_keeps_ownership(self):
+        conv=b.CoreConversation(self.principal)
+        job=Mock(spec=b.CoreJob)
+        job.process=Mock()
+        job.process.poll.return_value=None
+        job.poll.side_effect=subprocess.TimeoutExpired("worker",1)
+        conv.job=job
+        answer=conv.poll(time.monotonic())
+        self.assertIn(b"non confirm",answer)
+        self.assertIn(b"Reconnexion automatique",answer)
+        self.assertTrue(conv.retire)
+        self.assertIs(conv.job,job)
+        job.close.assert_not_called()
+        job.close.side_effect=subprocess.TimeoutExpired("worker",1)
+        with self.assertRaises(subprocess.TimeoutExpired):conv.close()
+        self.assertIs(conv.job,job)
+        job.close.side_effect=None
+        conv.close()
+        self.assertIsNone(conv.job)
+
+    def test_job_watchdog_returns_before_wait(self):
+        job=b.CoreJob.__new__(b.CoreJob)
+        job.deadline=10
+        job.process=Mock()
+        job.process.poll.return_value=None
+        self.assertFalse(job.poll(10)["ok"])
+        job.process.kill.assert_called_once_with()
+        job.process.wait.assert_not_called()
+
+    def test_retirement_notice_is_bounded_utf8(self):
+        conv=b.CoreConversation(self.principal)
+        conv.sequence=b.MAX_TURNS
+        answer=conv.final_notice(("é"*1024).encode())
+        self.assertLessEqual(len(answer),b.MAX_ANSWER)
+        self.assertTrue(answer.endswith(b.TEXT_RECONNECT.encode()))
+        self.assertIn("tronquee",p.chat_text(answer))
+
+    def test_retire_sends_done_before_closing_and_refuses_more_requests(self):
+        class Fake:
+            retire=True
+            def start(self,prompt,now):return b"Termine."
+        s=p.Session(ZoneInfo("UTC"),chat_enabled=True,core=Fake())
+        s.handle(p.HELLO,1,bytes([p.DISPLAY|p.CHAT]))
+        s.handle(p.CHAT_BEGIN,2,b"")
+        s.handle(p.CHAT_WRITE,3,b"Bonjour")
+        s.handle(p.CHAT_SEND,4,b"")
+        self.assertEqual(s.handle(p.CHAT_POLL,5,b"")[12:],b"\1Termine.")
+        self.assertFalse(s.close_after_reply)
+        self.assertEqual(s.handle(p.CHAT_POLL,6,b"")[12:],b"\2")
+        self.assertTrue(s.close_after_reply)
+        with self.assertRaises(p.ProtocolError):s.handle(p.CHAT_BEGIN,7,b"")
 
     def test_disconnect_kills_child(self):
         with socket.socket() as listener:

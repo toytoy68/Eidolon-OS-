@@ -95,8 +95,11 @@ class Session:
         self.chat_wait=False
         self.core=core
         self.core_pending=False
+        self.close_after_reply=False
 
     def handle(self,kind,seq,body):
+        if self.close_after_reply:
+            raise ProtocolError("retired Core session")
         now=self.clock()
         if self.voice_deadline is not None and now>=self.voice_deadline:
             raise ProtocolError("voice expired: close session")
@@ -216,6 +219,9 @@ class Session:
                 return frame(CHAT_CHUNK,seq,struct.pack("!BBII",3,1,1440,350))
             self.chat_stage=0
             self.chat_deadline=None
+            # Deliver all text and the ordinary DONE first. The transport
+            # supervisor reconnects on EOF; nothing is replayed.
+            self.close_after_reply=bool(self.core and self.core.retire)
             return frame(CHAT_CHUNK,seq,b"\2")
         raise ProtocolError("chat state or payload")
 
@@ -262,6 +268,8 @@ def serve_client(raw,ctx,allowed,zone,chat_enabled=False,visual_enabled=False,co
                     return
                 conn.settimeout(remaining)
                 conn.sendall(response)
+                if s.close_after_reply:
+                    return
     except (OSError,ValueError,EOFError):
         return
     finally:

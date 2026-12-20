@@ -36,9 +36,11 @@ class RealCore(unittest.TestCase):
         cls.store=ConversationStore(cls.runtime.store,create=True)
         cls.credentials=ClientCredentials(cls.runtime.store,create=True)
         cls.routes=[]
+        cls.drop_turn_reply=threading.Event()
         class SlowModel(SimulatedDialogueModel):
             def reply(self,text,*args,**kwargs):
                 if text=="Lent":time.sleep(0.7)
+                if text=="Coupure contrôlée":cls.drop_turn_reply.set()
                 return super().reply(text,*args,**kwargs)
         class MeasuredAPI(api.ConversationAPI):
             def _route(self,method,path,headers,body):
@@ -64,6 +66,9 @@ class RealCore(unittest.TestCase):
                         for src in readable:
                             chunk=src.recv(32768)
                             if not chunk:return
+                            if src is upstream and cls.drop_turn_reply.is_set():
+                                cls.drop_turn_reply.clear()
+                                return
                             peers[src].sendall(chunk)
         cls.forward=socketserver.ThreadingTCPServer(("127.0.0.1",0),Forward)
         cls.forward.daemon_threads=True
@@ -173,6 +178,40 @@ class RealCore(unittest.TestCase):
         first={x["conversation_id"] for x in self.store.recent("panel-lab-0")}
         second={x["conversation_id"] for x in self.store.recent("panel-lab-1")}
         self.assertTrue(second);self.assertFalse(first&second)
+
+    def test_retire_after_sixteen_turns(self):
+        prompts=["Tour de limite "+str(i) for i in range(1,b.MAX_TURNS+1)]
+        with self.tablet() as req:
+            for i,prompt in enumerate(prompts):
+                answer,_=self.turn(req,prompt)
+                self.assertIn("Core (labo)",answer)
+                self.assertEqual("Reconnexion automatique" in answer,i==len(prompts)-1)
+            with self.assertRaises((OSError,EOFError,ValueError)):req(p.PING)
+        cid=self.store.recent("panel-lab-0")[0]["conversation_id"]
+        with self.tablet() as req:
+            self.assertIn("Core (labo)",self.turn(req,"Tour suivant explicite")[0])
+        new=self.store.recent("panel-lab-0")[0]["conversation_id"]
+        self.assertNotEqual(cid,new)
+        self.assertEqual([x["turn"]["text"] for x in self.store.page(cid)["items"]],prompts)
+        self.assertEqual([x["turn"]["text"] for x in self.store.page(new)["items"]],["Tour suivant explicite"])
+
+    def test_retire_after_reply_lost_no_resend(self):
+        self.addCleanup(self.drop_turn_reply.clear)
+        with self.tablet() as req:
+            answer,_=self.turn(req,"Coupure contrôlée")
+            self.assertIn("réponse non confirmée",answer)
+            self.assertIn("Reconnexion automatique",answer)
+            with self.assertRaises((OSError,EOFError,ValueError)):req(p.PING)
+        cid=self.store.recent("panel-lab-0")[0]["conversation_id"]
+        with self.tablet() as req:
+            # Even a new authenticated session does not repeat the turn.
+            self.assertEqual(req(p.PING),(p.PONG,b""))
+            self.assertEqual([x["turn"]["text"] for x in self.store.page(cid)["items"]],["Coupure contrôlée"])
+            self.assertIn("Core (labo)",self.turn(req,"Suite explicite")[0])
+        new=self.store.recent("panel-lab-0")[0]["conversation_id"]
+        self.assertNotEqual(cid,new)
+        self.assertEqual([x["turn"]["text"] for x in self.store.page(new)["items"]],["Suite explicite"])
+        self.assertEqual([x["turn"]["text"] for x in self.store.page(cid)["items"]],["Coupure contrôlée"])
 
     def test_wrong_store_and_profile_stop_before_prompt(self):
         principal=next(iter(self.devices.values()))
