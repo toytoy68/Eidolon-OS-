@@ -204,4 +204,50 @@ static void check_chat(int w,int h){
     tap(&s,w,h,panel_chat_send_rect(w,h,0));assert(s.chat_cancel);
     panel_connect(&s,0);assert(s.chat_phase==CHAT_STOPPED&&!s.chat_cancel);
 }
-int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+static void check_visual(int w,int h){
+    PanelState s;panel_init(&s,1);
+    static uint16_t arena[PANEL_IMAGE_PIXELS+2];
+    arena[0]=0x1234;arena[PANEL_IMAGE_PIXELS+1]=0x5678;
+    assert(panel_visual_attach(&s,arena+1,PANEL_IMAGE_PIXELS-1)==-1);
+    assert(!panel_visual_attach(&s,arena+1,PANEL_IMAGE_PIXELS));
+    s.chat_capable=1;panel_connect(&s,1);s.page=PANEL_CHAT;
+    assert(!panel_chat_edit(&s,"image")&&!panel_chat_submit(&s));
+    assert(panel_chat_image_begin(&s,321,1,1,0)==-1);
+    assert(panel_chat_image_begin(&s,1,0,1,0)==-1);
+    assert(panel_chat_image_begin(&s,2,2,9,0)==-1);
+    assert(!panel_chat_image_begin(&s,2,2,1,UINT32_C(0xd521d143)));
+    uint8_t raw[]={0xf8,0,0x07,0xe0,0,0x1f,0xff,0xff};
+    assert(panel_chat_image_chunk(&s,1,raw,2)==-1&&!s.image_received);
+    assert(panel_chat_image_chunk(&s,0,raw,3)==-1&&!s.image_received);
+    assert(!panel_chat_image_chunk(&s,0,raw,4)&&!s.chat_visual);
+    assert(panel_chat_image_end(&s)==-1);
+    tap(&s,w,h,panel_visual_rect(w,h));assert(s.page==PANEL_CHAT); /* cannot open partial */
+    assert(!panel_chat_image_chunk(&s,2,raw+4,4)&&!s.chat_visual);
+    assert(!panel_chat_image_end(&s)&&s.chat_visual==3);
+    assert(arena[1]==0xf800&&arena[2]==0x07e0&&arena[3]==0x001f&&arena[4]==0xffff);
+    panel_chat_finish(&s);
+    tap(&s,w,h,panel_visual_rect(w,h));assert(s.page==PANEL_VISUAL);
+    size_t n=(size_t)(w+2)*h;uint16_t*buf=malloc((n+2)*sizeof *buf);assert(buf);
+    for(size_t j=0;j<n+2;j++)buf[j]=0x7777;
+    PanelSurface surf={buf+1,w,h,w+2};assert(!panel_draw(&s,surf));
+    /* For the square full-screen image, physical aspect ratio is 1:1:
+     * check all quadrants well within projected center. */
+    int cx=w/2,cy=255*h/480,delta=40*h/480;
+    assert(surf.pixels[(size_t)(cy-delta)*surf.stride+cx-delta]==0xf800);
+    assert(surf.pixels[(size_t)(cy-delta)*surf.stride+cx+delta]==0x07e0);
+    assert(surf.pixels[(size_t)(cy+delta)*surf.stride+cx-delta]==0x001f);
+    assert(surf.pixels[(size_t)(cy+delta)*surf.stride+cx+delta]==0xffff);
+    tap(&s,w,h,panel_visual_back_rect(w,h));assert(s.page==PANEL_CHAT);
+    assert(!panel_draw(&s,surf));
+    assert(!panel_chat_edit(&s,"graph")&&!panel_chat_submit(&s));
+    int values[]={-95,0,212,350,800};
+    assert(panel_chat_graph(&s,1,2,5,20,2,values)==-1);
+    assert(panel_chat_graph(&s,1,1,5,0,2,values)==-1);
+    assert(!panel_chat_graph(&s,2,2,5,2,2,values));
+    panel_chat_finish(&s);tap(&s,w,h,panel_visual_rect(w,h));assert(!panel_draw(&s,surf));
+    tap(&s,w,h,panel_visual_back_rect(w,h));assert(!panel_draw(&s,surf));
+    for(int y=0;y<h;y++)for(int x=w;x<w+2;x++)assert(surf.pixels[(size_t)y*surf.stride+x]==0x7777);
+    assert(buf[0]==0x7777&&buf[n+1]==0x7777);free(buf);
+    assert(arena[0]==0x1234&&arena[PANEL_IMAGE_PIXELS+1]==0x5678);
+}
+int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

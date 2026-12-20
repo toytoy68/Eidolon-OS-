@@ -40,7 +40,7 @@ class TLSIntegration(unittest.TestCase):
         cls.allowed=hashlib.sha256(run("x509","-in","tablet-lab.crt","-outform","DER")).hexdigest()
         pub=run("x509","-in","eidolon-pi-lab.crt","-pubkey","-noout")
         cls.pin=hashlib.sha256(run("pkey","-pubin","-outform","DER",inp=pub)).hexdigest()
-        cls.server=subprocess.Popen([sys.executable,str(ROOT/"relay/pi_relay.py"),"--port","0","--chat-lab","--ca",str(cls.d/"ca.crt"),
+        cls.server=subprocess.Popen([sys.executable,str(ROOT/"relay/pi_relay.py"),"--port","0","--chat-lab","--visual-lab","--ca",str(cls.d/"ca.crt"),
              "--cert",str(cls.d/"eidolon-pi-lab.crt"),"--key",str(cls.d/"eidolon-pi-lab.key"),"--allow-client-sha256",cls.allowed],
              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         cls.addClassCleanup(cls.stop_server)
@@ -58,12 +58,14 @@ class TLSIntegration(unittest.TestCase):
         except subprocess.TimeoutExpired:
             cls.server.kill();cls.server.communicate()
 
-    def native(self,*,pin=None,name="eidolon-pi-lab",client="tablet-lab",port=None,voice=False,watch=False,chat=False):
+    def native(self,*,pin=None,name="eidolon-pi-lab",client="tablet-lab",port=None,voice=False,watch=False,chat=False,visual=None,preview=None):
         args=[str(ROOT/"build/native-demo"),"127.0.0.1",str(self.port if port is None else port),name,
               str(self.d/"ca.crt"),str(self.d/f"{client}.crt"),str(self.d/f"{client}.key"),self.pin if pin is None else pin]
         if voice:args.append("voice")
         elif watch:args.append("watch")
         elif chat:args.append("chat")
+        elif visual:args.append(visual)
+        if preview:args.extend(map(str,preview))
         return subprocess.run(args,capture_output=True,text=True,timeout=15)
 
     def test_native_snapshot_and_clock(self):
@@ -91,6 +93,28 @@ class TLSIntegration(unittest.TestCase):
         self.assertIn("chat: Mode laboratoire",r.stdout)
         self.assertIn("visual: 1440 350",r.stdout)
         self.assertNotIn("voice simulated",r.stdout)
+
+    def test_native_image_and_fullscreen(self):
+        path=self.d/"received-image.ppm"
+        r=self.native(visual="image",preview=(800,path,"full"))
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertIn("image: 160x100 16000 pixels CRC 5762e5eb",r.stdout)
+        self.assertTrue(path.read_bytes().startswith(b"P6\n800 480\n255\n"))
+        self.assertEqual(len(path.read_bytes()),len(b"P6\n800 480\n255\n")+800*480*3)
+
+    def test_native_raw_image(self):
+        import visual_codec as codec
+        import zlib
+        w,h,raw=codec.lab_detail()
+        r=self.native(visual="detail")
+        self.assertEqual(r.returncode,0,r.stderr)
+        self.assertIn(f"image: {w}x{h} {w*h} pixels CRC {zlib.crc32(raw):08x}",r.stdout)
+
+    def test_native_line_and_bar_chart(self):
+        for style,label in (("chart","chart: 1 1 6"),("bars","chart: 2 2 6")):
+            r=self.native(visual=style)
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertIn(label,r.stdout)
 
     def test_wrong_spki_pin(self):
         r=self.native(pin="00"*32)

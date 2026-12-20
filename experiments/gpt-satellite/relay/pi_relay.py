@@ -12,6 +12,7 @@ import ssl
 import struct
 import threading
 import time
+from visual_codec import chart, image_frames, lab_image, lab_detail
 from zoneinfo import ZoneInfo
 
 HELLO, WELCOME, SNAP_GET, SNAPSHOT, CLOCK_GET, CLOCK, PING, PONG, VOICE_BEGIN, VOICE_END, VOICE_ACK = range(1, 12)
@@ -19,7 +20,7 @@ CHAT_BEGIN, CHAT_WRITE, CHAT_SEND, CHAT_POLL, CHAT_ACK, CHAT_CHUNK = range(12,18
 HEADER = struct.Struct("!4sBBHI")
 MAX_BODY = 48
 MAX_SEQ = 0x7fffffff
-DISPLAY, VOICE, CHAT = 1, 2, 4
+DISPLAY, VOICE, CHAT, VISUAL = 1, 2, 4, 8
 CHAT_PROMPT = 512
 CHAT_REPLY = 2048
 CHAT_SECONDS = 120
@@ -74,13 +75,15 @@ def chunk_text(data,limit=47):
     return data[:n],data[n:]
 
 class Session:
-    def __init__(self,timezone,clock=time.monotonic,chat_enabled=False):
+    def __init__(self,timezone,clock=time.monotonic,chat_enabled=False,visual_enabled=False):
         self.zone=timezone
         self.clock=clock
         self.seq=0
         self.caps=0
         self.voice_deadline=None
         self.chat_enabled=chat_enabled
+        self.visual_enabled=visual_enabled
+        self.chat_payloads=iter(())
         self.chat_stage=0
         self.chat_deadline=None
         self.chat_prompt=bytearray()
@@ -97,7 +100,11 @@ class Session:
         if seq!=self.seq+1 or seq>MAX_SEQ:
             raise ProtocolError("sequence")
         if not self.caps:
-            if kind!=HELLO or len(body)!=1 or body[0] not in ((DISPLAY,DISPLAY|VOICE,DISPLAY|CHAT,DISPLAY|VOICE|CHAT) if self.chat_enabled else (DISPLAY,DISPLAY|VOICE)):
+            allowed=[DISPLAY,DISPLAY|VOICE]
+            if self.chat_enabled:
+                allowed.extend((DISPLAY|CHAT,DISPLAY|VOICE|CHAT))
+                if self.visual_enabled:allowed.extend((DISPLAY|CHAT|VISUAL,DISPLAY|VOICE|CHAT|VISUAL))
+            if kind!=HELLO or len(body)!=1 or body[0] not in allowed:
                 raise ProtocolError("hello")
             self.caps=body[0];self.seq=seq
             return frame(WELCOME,seq,bytes([self.caps,1]))
@@ -137,6 +144,7 @@ class Session:
             self.chat_stage=1
             self.chat_deadline=now+CHAT_SECONDS
             self.chat_prompt.clear()
+            self.chat_payloads=iter(())
             return frame(CHAT_ACK,seq)
         if kind==CHAT_WRITE and self.chat_stage==1 and 0<len(body)<=MAX_BODY:
             chat_text(body)
@@ -153,7 +161,18 @@ class Session:
             answer=("Mode laboratoire : voici un exemple de réponse progressive. "
                     "Les informations sont fictives. "
                     "La connexion au Core Eidolon sera une étape séparée.")
-            if self.chat_visual:
+            lower=prompt.casefold()
+            if self.caps&VISUAL and ("image" in lower or "illustration" in lower):
+                self.chat_payloads=image_frames(*(lab_detail() if "détaillée" in lower else lab_image()))
+                self.chat_visual=False
+                answer+=" Voici un exemple de raster multicolore fictif." if "détaillée" in lower else " Voici une illustration fictive de la maison solaire."
+            elif self.caps&VISUAL and ("courbe" in lower or "histogramme" in lower):
+                bars="histogramme" in lower
+                self.chat_payloads=iter((chart(2 if bars else 1,2 if bars else 1,6,2,
+                    [168,180,215,236,227,201] if bars else [0,340,1250,2200,1440,420]),))
+                self.chat_visual=False
+                answer+=" Voici des mesures fictives par heure, visualisées localement."
+            elif self.chat_visual:
                 answer+=" Le graphique compare la production solaire et la consommation de la maison."
             self.chat_reply=answer.encode("utf-8")
             if len(self.chat_reply)>CHAT_REPLY:
@@ -169,6 +188,9 @@ class Session:
             if self.chat_reply:
                 part,self.chat_reply=chunk_text(self.chat_reply)
                 return frame(CHAT_CHUNK,seq,b"\1"+part)
+            payload=next(self.chat_payloads,None)
+            if payload is not None:
+                return frame(CHAT_CHUNK,seq,payload)
             if self.chat_visual:
                 self.chat_visual=False
                 return frame(CHAT_CHUNK,seq,struct.pack("!BBII",3,1,1440,350))
@@ -181,14 +203,14 @@ def allow_fingerprint(cert,allowed):
     got=hashlib.sha256(cert).digest()
     return any(hmac.compare_digest(got,value) for value in allowed)
 
-def serve_client(raw,ctx,allowed,zone,chat_enabled=False):
+def serve_client(raw,ctx,allowed,zone,chat_enabled=False,visual_enabled=False):
     try:
         raw.settimeout(3)
         with ctx.wrap_socket(raw,server_side=True) as conn:
             cert=conn.getpeercert(binary_form=True)
             if not cert or not allow_fingerprint(cert,allowed):
                 return
-            s=Session(zone,chat_enabled=chat_enabled)
+            s=Session(zone,chat_enabled=chat_enabled,visual_enabled=visual_enabled)
             while True:
                 deadline=time.monotonic()+IDLE_SECONDS
                 if s.voice_deadline is not None:
@@ -219,9 +241,11 @@ def main():
     p.add_argument("--port",type=int,default=8766)
     p.add_argument("--ca",required=True);p.add_argument("--cert",required=True);p.add_argument("--key",required=True)
     p.add_argument("--allow-client-sha256",type=fingerprint,action="append",required=True)
+    p.add_argument("--visual-lab",action="store_true",help="enable synthetic images/charts with --chat-lab")
     p.add_argument("--chat-lab",action="store_true",help="enable synthetic chat only")
     p.add_argument("--timezone",default="Europe/Paris")
     a=p.parse_args()
+    if a.visual_lab and not a.chat_lab:p.error("--visual-lab requires --chat-lab")
     address=ipaddress.IPv4Address(a.bind)
     if not address.is_loopback and (not a.isolated_lab or not address.is_private or address.is_unspecified or address.is_multicast or address.is_link_local):
         p.error("loopback default; an explicit isolated private IPv4 lab address is required")
@@ -236,7 +260,7 @@ def main():
     slots=threading.BoundedSemaphore(MAX_CLIENTS)
     def worker(raw):
         try:
-            serve_client(raw,ctx,a.allow_client_sha256,zone,a.chat_lab)
+            serve_client(raw,ctx,a.allow_client_sha256,zone,a.chat_lab,a.visual_lab)
         finally:
             slots.release()
     with socket.socket() as listener:

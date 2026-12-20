@@ -8,6 +8,7 @@
 #define SAT_CAP_DISPLAY 1u
 #define SAT_CAP_VOICE 2u
 #define SAT_CAP_CHAT 4u
+#define SAT_CAP_VISUAL 8u
 #define SAT_CHAT_POLL_MS 250u
 #define SAT_CHAT_LIMIT_MS 120000u
 #define SAT_REQUEST_MS 2000u

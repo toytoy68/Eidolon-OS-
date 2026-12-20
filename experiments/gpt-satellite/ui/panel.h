@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { PANEL_HOME, PANEL_VOICE, PANEL_MEDIA, PANEL_STATUS, PANEL_WELCOME, PANEL_CUSTOMIZE, PANEL_CHAT } PanelPage;
+typedef enum { PANEL_HOME, PANEL_VOICE, PANEL_MEDIA, PANEL_STATUS, PANEL_WELCOME, PANEL_CUSTOMIZE, PANEL_CHAT, PANEL_VISUAL } PanelPage;
 typedef struct { int x,y,w,h; } PanelRect;
 typedef enum { PANEL_DOWN, PANEL_MOVE, PANEL_UP, PANEL_CANCEL } PanelPointerEvent;
 typedef enum { ROOM_SALON, ROOM_CUISINE, ROOM_CHAMBRE, ROOM_BUREAU, ROOM_COUNT } PanelRoom;
@@ -11,6 +11,13 @@ typedef enum { W_SOLAR, W_HOUSE, W_BATTERY, W_ALERTS, W_TEMP, W_HUMIDITY, W_MEDI
 /* Chat uses fixed RAM only. UTF-8 byte limits (not codepoint counts). */
 #define PANEL_CHAT_PROMPT 512u
 #define PANEL_CHAT_REPLY 2048u
+#define PANEL_IMAGE_WIDTH 320u
+#define PANEL_IMAGE_HEIGHT 240u
+#define PANEL_IMAGE_PIXELS (PANEL_IMAGE_WIDTH*PANEL_IMAGE_HEIGHT)
+#define PANEL_GRAPH_POINTS 12u
+/* chat_visual: 1 legacy power pair, 2 chart, 3 complete image. */
+#define PANEL_IMG_RAW 1u
+#define PANEL_IMG_RLE 2u
 typedef enum { CHAT_IDLE, CHAT_BUSY, CHAT_DONE, CHAT_FAILED, CHAT_STOPPED } PanelChatPhase;
 typedef struct { int year,month,day,hour,minute,second; } PanelClock;
 typedef struct {
@@ -33,6 +40,14 @@ typedef struct {
     PanelChatPhase chat_phase;
     unsigned chat_scroll;
     int chat_visual, chat_solar, chat_house;
+    unsigned graph_style,graph_unit,graph_count,graph_start,graph_step;
+    int graph_values[PANEL_GRAPH_POINTS];
+    /* Optional caller-owned image arena; never allocated by panel_init. */
+    uint16_t *image_pixels;
+    size_t image_capacity,image_received;
+    unsigned image_width,image_height,image_encoding;
+    uint32_t image_crc,image_expected_crc;
+    int image_loading;
     size_t chat_draft_len, chat_question_len, chat_answer_len;
     char chat_draft[PANEL_CHAT_PROMPT+1], chat_question[PANEL_CHAT_PROMPT+1], chat_answer[PANEL_CHAT_REPLY+1];
 } PanelState;
@@ -45,6 +60,16 @@ void panel_chat_backspace(PanelState *s);
 int panel_chat_submit(PanelState *s);
 int panel_chat_append(PanelState *s,const uint8_t *bytes,size_t n);
 int panel_chat_visual(PanelState *s,int solar,int house);
+/* Attach before sat_client_init, while offline; keep arena alive until panel
+ * is destroyed. NULL/0 disables extended visuals; no heap or disk. */
+int panel_visual_attach(PanelState *s,uint16_t *pixels,size_t capacity);
+int panel_chat_graph(PanelState *s,unsigned style,unsigned unit,unsigned count,
+                     unsigned start,unsigned step,const int *values);
+int panel_chat_image_begin(PanelState *s,unsigned w,unsigned h,unsigned encoding,uint32_t crc);
+int panel_chat_image_chunk(PanelState *s,uint32_t offset,const uint8_t *bytes,size_t n);
+int panel_chat_image_end(PanelState *s);
+PanelRect panel_visual_rect(int w,int h);
+PanelRect panel_visual_back_rect(int w,int h);
 void panel_chat_finish(PanelState *s);
 PanelRect panel_chat_rect(int w,int h);
 PanelRect panel_chat_key_rect(int w,int h,int index);

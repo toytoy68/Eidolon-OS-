@@ -167,10 +167,11 @@ static void clock_ptt_isolation(void){
     f=clock_values(f,2026,2,29,0,0,0,60);
     assert(sat_client_accept(&c,6,&f)==-1&&!p.pressing&&!p.connected&&!c.voice_active);
 }
-static void chat_begin(PanelState*p,SatClient*c){
-    panel_init(p,1);p->chat_capable=1;sat_client_init(c,p);sat_client_start(c,0);
-    SatFrame r;assert(sat_client_next(c,0,&r)==1&&r.type==SAT_HELLO&&r.data[0]==7);
-    SatFrame f={.type=SAT_WELCOME,.seq=r.seq,.len=2,.data={7,1}};
+static void chat_begin_ext(PanelState*p,SatClient*c,int visual){
+    static uint16_t arena[PANEL_IMAGE_PIXELS];
+    panel_init(p,1);p->chat_capable=1;if(visual)assert(!panel_visual_attach(p,arena,PANEL_IMAGE_PIXELS));sat_client_init(c,p);sat_client_start(c,0);
+    SatFrame r;assert(sat_client_next(c,0,&r)==1&&r.type==SAT_HELLO&&r.data[0]==(visual?15:7));
+    SatFrame f={.type=SAT_WELCOME,.seq=r.seq,.len=2,.data={(uint8_t)(visual?15:7),1}};
     assert(!sat_client_accept(c,1,&f));fill(p,c,2);p->page=PANEL_CHAT;
     /* 47 ASCII bytes then a two-byte scalar; first 48-byte boundary would split it. */
     char prompt[52];memset(prompt,'a',47);memcpy(prompt+47,"é",3);
@@ -184,6 +185,7 @@ static void chat_begin(PanelState*p,SatClient*c){
     assert(sat_client_next(c,16,&r)==1&&r.type==SAT_CHAT_SEND);
     f.seq=r.seq;assert(!sat_client_accept(c,17,&f));
 }
+static void chat_begin(PanelState*p,SatClient*c){chat_begin_ext(p,c,0);}
 static void chat_cases(void){
     PanelState p;SatClient c;SatFrame r;chat_begin(&p,&c);
     assert(sat_client_next(&c,18,&r)==1&&r.type==SAT_CHAT_POLL);
@@ -219,10 +221,54 @@ static void chat_cases(void){
     assert(!panel_chat_append(&p,data,27)&&p.chat_answer_len==PANEL_CHAT_REPLY);
     assert(panel_chat_append(&p,data,1)==-1);
 }
+static int visual_reply(SatClient*c,uint64_t now,const uint8_t*d,size_t n){
+    SatFrame r;assert(sat_client_next(c,now,&r)==1&&r.type==SAT_CHAT_POLL);
+    SatFrame f={.type=SAT_CHAT_CHUNK,.seq=r.seq,.len=(uint16_t)n};memcpy(f.data,d,n);
+    return sat_client_accept(c,now+1,&f);
+}
+static void visual_cases(void){
+    PanelState p;SatClient c;
+    const uint8_t hdr[]={5,0,2,0,2,2,0x6b,0x13,0xd7,0x44}; /* 2x2 RLE */
+    const uint8_t data[]={6,0,0,0,0,2,0xf8,0,2,0x07,0xe0};
+    const uint8_t end[]={7},done[]={2},plot[]={4,1,2,3,8,2,0xff,0x9c,0,0,0,200};
+    chat_begin_ext(&p,&c,1);
+    assert(!visual_reply(&c,18,hdr,sizeof hdr)&&p.image_loading&&!p.chat_visual);
+    assert(!visual_reply(&c,20,data,sizeof data)&&p.image_received==4&&!p.chat_visual);
+    assert(!visual_reply(&c,22,end,sizeof end)&&p.chat_visual==3&&!p.image_loading);
+    assert(!visual_reply(&c,273,done,sizeof done)&&p.chat_phase==CHAT_DONE);
+    assert(p.image_pixels[0]==0xf800&&p.image_pixels[1]==0xf800&&p.image_pixels[2]==0x07e0&&p.image_pixels[3]==0x07e0&&!p.pressing);
+    chat_begin_ext(&p,&c,1);
+    assert(!visual_reply(&c,18,plot,sizeof plot)&&p.chat_visual==2&&p.graph_values[0]==-100);
+    assert(!visual_reply(&c,269,done,sizeof done)&&p.chat_phase==CHAT_DONE);
+    /* Legacy CHAT cannot accept new tags. */
+    chat_begin(&p,&c);assert(visual_reply(&c,18,hdr,sizeof hdr)==-1&&!p.connected);
+    for(int k=0;k<8;k++){
+        chat_begin_ext(&p,&c,1);uint8_t bad[sizeof hdr];memcpy(bad,hdr,sizeof bad);
+        switch(k){case 0:bad[1]=0xff;break;case 1:bad[4]=0;break;case 2:bad[5]=0;break;
+        case 3:bad[0]=4;break;case 4:bad[0]=6;break;case 5:bad[0]=7;break;
+        case 6:bad[0]=4;bad[3]=13;break;case 7:bad[0]=4;bad[3]=2;bad[1]=0;break;}
+        assert(visual_reply(&c,18,bad,sizeof bad)==-1&&!p.connected&&!p.chat_visual&&!p.pressing);
+    }
+    for(int k=0;k<8;k++){
+        chat_begin_ext(&p,&c,1);assert(!visual_reply(&c,18,hdr,sizeof hdr));
+        uint8_t bad[sizeof data];memcpy(bad,data,sizeof bad);
+        if(k==0){bad[4]=1;assert(visual_reply(&c,20,bad,sizeof bad)==-1);}
+        if(k==1){bad[5]=0;assert(visual_reply(&c,20,bad,sizeof bad)==-1);}
+        if(k==2){bad[8]=3;assert(visual_reply(&c,20,bad,sizeof bad)==-1);}
+        if(k==3)assert(visual_reply(&c,20,bad,sizeof bad-1)==-1);
+        if(k==4)assert(visual_reply(&c,20,end,sizeof end)==-1);
+        if(k==5)assert(visual_reply(&c,20,done,sizeof done)==-1);
+        if(k==6)assert(visual_reply(&c,20,hdr,sizeof hdr)==-1);
+        if(k==7){bad[6]=0;assert(!visual_reply(&c,20,bad,sizeof bad));assert(visual_reply(&c,22,end,sizeof end)==-1);}
+        assert(!p.connected&&!p.chat_visual&&!p.image_loading&&!p.pressing&&p.chat_phase==CHAT_FAILED);
+    }
+    chat_begin_ext(&p,&c,1);assert(!visual_reply(&c,18,hdr,sizeof hdr));
+    p.chat_cancel=1;assert(sat_client_check(&c,20)==-1&&!p.image_loading&&!p.chat_visual&&p.chat_phase==CHAT_STOPPED);
+}
 static void retry(void){
     SatRetry r={0};const unsigned delays[]={1000,2000,4000,8000,16000,30000,30000};
     for(size_t i=0;i<sizeof delays/sizeof delays[0];i++){sat_retry_failed(&r,100);assert(r.next_ms==100+delays[i]);}
     sat_retry_healthy(&r);assert(!r.failures&&!r.next_ms);
     sat_retry_failed(&r,UINT64_MAX-1);assert(r.next_ms==UINT64_MAX);
 }
-int main(void){retry();wire();display();invalid_responses();voice();time_cases();clock_oracle();clock_ptt_isolation();chat_cases();puts("EDL1 core: wire, data, time, PTT, failure, reconnect OK");return 0;}
+int main(void){retry();wire();display();invalid_responses();voice();time_cases();clock_oracle();clock_ptt_isolation();chat_cases();visual_cases();puts("EDL1 core: wire, data, time, PTT, failure, reconnect OK");return 0;}
