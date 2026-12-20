@@ -10,7 +10,11 @@ void sat_fbdev_close(int fd, void *map_base, size_t map_len);
 /* Ouvre /dev/input/eventN en lecture seule non bloquante et remplit les plages
  * brutes de *c (MT puis ABS_X/Y ; absinfo 24 puis 20 octets). Retourne fd ou -1. */
 int sat_evdev_open(const char *path, SatCalib *c);
-/* Lit les événements disponibles et produit au plus max gestes. Retourne leur
- * nombre, ou -1 (erreur, dont taille d'événement inattendue). */
+/* Lit les événements disponibles et produit au plus max gestes. Les gestes en
+ * surplus sont conservés dans in->q et remis à l'appel suivant (aucune perte).
+ * Retourne leur nombre, ou -1 (erreur, dont taille d'événement inattendue). */
 int sat_evdev_read(int fd, SatInput *in, uint64_t now_ms, SatEvent *out, int max);
+/* Nombre de contacts posés selon le noyau (EVIOCGMTSLOTS, sinon EVIOCGKEY), -1 si inconnu.
+ * À appeler à l'ouverture (sat_input_open_state) ; utilisé après SYN_DROPPED. */
+int sat_evdev_contacts(int fd);
 #endif

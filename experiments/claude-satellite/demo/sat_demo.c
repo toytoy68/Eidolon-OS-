@@ -126,6 +126,11 @@ int main(int argc, char **argv) {
     cal.screen_w = lw; cal.screen_h = lh;
     SatInput in;
     if (sat_input_init(&in, &cal)) { fprintf(stderr, "calibration invalide\n"); return 3; }
+    if (!simulate) {   /* doigt déjà posé à l'ouverture (ou état inconnu) : pas d'appui avant relâchement */
+        int contacts = sat_evdev_contacts(evfd);
+        sat_input_open_state(&in, contacts);
+        fprintf(stderr, "[sat-demo] contacts à l'ouverture : %d%s\n", contacts, contacts ? " → appui bloqué jusqu'au relâchement" : "");
+    }
     fprintf(stderr, "[sat-demo] tactile plages x %d..%d y %d..%d%s%s%s\n", cal.min_x, cal.max_x, cal.min_y, cal.max_y,
             cal.swap_xy ? " swap" : "", cal.invert_x ? " inv-x" : "", cal.invert_y ? " inv-y" : "");
 

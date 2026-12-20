@@ -62,7 +62,7 @@ static void test_dropped(void) {
                {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
     run(&in, e, (int)(sizeof e / sizeof e[0]));
     CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_UP,
-          "SYN_DROPPED : CANCEL, trame suivante jetée, UP seulement quand plus aucun contact");
+          "SYN_DROPPED : CANCEL, trame suivante jetée, UP sur relâchement EXPLICITE");
 }
 static void test_dropped_still_touching(void) {
     SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
@@ -75,6 +75,37 @@ static void test_dropped_still_touching(void) {
     run(&in, e, (int)(sizeof e / sizeof e[0]));
     CHECK(ngot == 4 && got[0].type == SAT_EV_DOWN && got[1].type == SAT_EV_CANCEL && got[2].type == SAT_EV_UP &&
           got[3].type == SAT_EV_DOWN, "SYN_DROPPED doigt maintenu : ni DOWN ni MOVE avant relâchement, puis UP et nouveau DOWN");
+}
+static void test_dropped_idle(void) {
+    SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
+    Ev e[] = { {EV_SYN, SYN_DROPPED, 0}, {S}, {S}, {S},                   /* trames vides : aucune preuve */
+               {EV_ABS, ABS_MT_TRACKING_ID, 3}, {EV_ABS, ABS_MT_POSITION_X, 100}, {EV_ABS, ABS_MT_POSITION_Y, 100}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, 4}, {EV_ABS, ABS_MT_POSITION_X, 200}, {EV_ABS, ABS_MT_POSITION_Y, 200}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 3 && got[0].type == SAT_EV_CANCEL && got[1].type == SAT_EV_UP && got[2].type == SAT_EV_DOWN,
+          "SYN_DROPPED au repos : CANCEL, contact suivant ignoré, UP au relâchement explicite, puis DOWN frais");
+}
+static void test_resync_and_open(void) {
+    SatInput in; SatCalib c = calib(); SatEvent o; sat_input_init(&in, &c); ngot = 0;
+    Ev d[] = { {EV_SYN, SYN_DROPPED, 0}, {S} }; run(&in, d, 2);
+    CHECK(in.want_resync == 1, "SYN_DROPPED : relecture de l'état noyau demandée");
+    CHECK(sat_input_resync(&in, -1, 5, &o) == 0 && in.blocked, "état noyau inconnu : reste bloqué");
+    in.want_resync = 1;
+    CHECK(sat_input_resync(&in, 1, 5, &o) == 0 && in.blocked, "un contact encore posé selon le noyau : reste bloqué");
+    CHECK(sat_input_resync(&in, 0, 6, &o) == 1 && o.type == SAT_EV_UP && !in.blocked, "noyau : aucun contact → UP « tous levés »");
+    sat_input_init(&in, &c); sat_input_open_state(&in, 1); ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 9}, {EV_ABS, ABS_MT_POSITION_X, 10}, {EV_ABS, ABS_MT_POSITION_Y, 10}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S}, {EV_ABS, ABS_MT_TRACKING_ID, 10}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN, "ouverture doigt posé : ignoré jusqu'au relâchement, puis appui frais (positions conservées)");
+}
+static void test_partial_coords(void) {
+    SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
+    Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 1}, {EV_ABS, ABS_MT_POSITION_X, 100}, {S},     /* Y manquant */
+               {EV_ABS, ABS_MT_POSITION_Y, 100}, {S} };
+    run(&in, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN && got[0].y == 12, "coordonnée partielle : pas de DOWN avant X et Y");
 }
 static void test_single_touch_resistive(void) {
     SatInput in; SatCalib c = calib(); c.pressure_min = 50; sat_input_init(&in, &c); ngot = 0;
@@ -108,9 +139,12 @@ static void test_reset(void) {
     Ev e[] = { {EV_ABS, ABS_MT_TRACKING_ID, 1}, {EV_ABS, ABS_MT_POSITION_X, 1}, {EV_ABS, ABS_MT_POSITION_Y, 1}, {S} };
     run(&in, e, 4); SatEvent o;
     CHECK(sat_input_reset(&in, 9, &o) == 1 && o.type == SAT_EV_CANCEL, "reset (veille, périphérique perdu) : CANCEL");
-    Ev up[] = { {S} };
-    ngot = 0; run(&in, up, 1);
-    CHECK(ngot == 1 && got[0].type == SAT_EV_UP, "après reset : UP à la première trame sans contact");
+    Ev bare[] = { {S} };
+    ngot = 0; run(&in, bare, 1);
+    CHECK(ngot == 0 && in.blocked, "après reset : une trame vide ne prouve rien, reste bloqué");
+    Ev up[] = { {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
+    ngot = 0; run(&in, up, 2);
+    CHECK(ngot == 1 && got[0].type == SAT_EV_UP, "après reset : UP sur relâchement explicite");
     CHECK(sat_input_reset(&in, 10, &o) == 0, "reset sans contact : rien");
 }
 static void test_evdev_pipe(void) {
@@ -127,10 +161,13 @@ static void test_evdev_pipe(void) {
     CHECK(write(p[1], ev, sizeof ev) == (ssize_t)sizeof ev, "écriture pipe");
     close(p[1]);
     SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); SatEvent out[8];
-    int n = sat_evdev_read(p[0], &in, 0, out, 8);
+    int n1 = sat_evdev_read(p[0], &in, 0, out, 1);
+    int n2 = sat_evdev_read(p[0], &in, 0, out + 1, 1);
+    int n = (n1 == 1 && n2 == 1) ? 2 : -1;
     CHECK(sizeof(struct input_event) == (sizeof(long) == 8 ? 24 : 16), "taille struct input_event attendue");
     CHECK(n == 2 && out[0].type == SAT_EV_DOWN && out[0].x == 799 && out[0].y == 479 && out[1].type == SAT_EV_UP,
-          "evdev via descripteur : DOWN/UP");
+          "evdev via descripteur, sortie de capacité 1 : DOWN puis UP conservé dans la file");
+    CHECK(sat_evdev_contacts(p[0]) == -1, "état noyau sur un non-evdev : inconnu (-1)");
     close(p[0]);
     CHECK(sat_evdev_open("/tmp/pas-un-evdev", &c) == -1, "chemin hors /dev/input refusé");
     SatFb fb; size_t len; void *base;
@@ -202,7 +239,7 @@ static void test_fb_clip_and_invalid(void) {
 }
 
 int main(void) {
-    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_single_touch_resistive();
+    test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_dropped_idle(); test_resync_and_open(); test_partial_coords(); test_single_touch_resistive();
     test_mt_a(); test_calibration(); test_reset(); test_evdev_pipe();
     test_fb_565_fast(); test_fb_8888(); test_fb_rotation(); test_fb_clip_and_invalid();
     printf("RÉSUMÉ hal : %d vérifications, %d échec(s)\n", total, fails);

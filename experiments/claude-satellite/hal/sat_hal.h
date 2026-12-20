@@ -49,28 +49,45 @@ typedef struct {
     int move_threshold;             /* déplacement minimal (px écran) pour émettre MOVE */
 } SatCalib;
 
+#define SAT_QUEUE 32
 typedef struct {
     SatCalib c;
     /* état brut accumulé depuis le dernier SYN_REPORT */
-    int raw_x, raw_y, have_pos;
+    int raw_x, raw_y, have_x, have_y;
     int btn_touch, pressure, have_pressure;
     int cur_slot, slot0_active, other_slots;   /* MT B : slot0_active, masque des autres */
     int mt_a_count, mt_a_frame, mt_a_seen;     /* MT A : contacts dans la trame */
     int dropped;                               /* SYN_DROPPED reçu, attendre SYN_REPORT */
+    int saw_release;                           /* relâchement EXPLICITE vu dans la trame */
     /* état émis */
-    int down, cancelled, last_x, last_y;
-    int need_up;                               /* CANCEL émis : un UP confirmera « tous levés » */
+    int down, last_x, last_y;
+    int blocked;          /* aucun DOWN tant que « tous levés » n'est pas confirmé */
+    int proof_needed;     /* la confirmation exige un relâchement explicite ou un état noyau */
+    int need_up;          /* CANCEL émis : le moteur attend un UP « tous levés » */
+    int want_resync;      /* SYN_DROPPED : la couche Linux doit relire l'état du noyau */
+    /* file des gestes non encore remis (couche Linux) */
+    SatEvent q[SAT_QUEUE];
+    int q_head, q_len;
 } SatInput;
 
 int sat_input_init(SatInput *in, const SatCalib *c);
 /* Consomme un événement evdev. Retourne 1 et remplit *out si un geste est
  * émis (uniquement sur SYN_REPORT ou SYN_DROPPED), 0 sinon.
  * Contrat (moteur GPT, daae6ed) : un DOWN par geste physique, des MOVE, puis
- * un UP quand TOUS les contacts sont levés. Après un CANCEL (second doigt,
- * SYN_DROPPED, reset), aucun DOWN n'est émis avant un UP confirmant que tout
- * est levé. */
+ * un UP quand TOUS les contacts sont levés. Après un CANCEL, aucun DOWN avant un
+ * UP confirmant que tout est levé.
+ * SYN_DROPPED (même au repos) : CANCEL immédiat, blocage, et confirmation
+ * exigée par un relâchement EXPLICITE (TRACKING_ID -1, BTN_TOUCH 0, trame MT A
+ * vide) ou par l'état relu dans le noyau (sat_input_resync). Une trame vide
+ * seule ne prouve rien. */
 int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, uint64_t now_ms, SatEvent *out);
-/* À appeler si le périphérique disparaît ou si l'écran se met en veille. */
+/* Veille, perte du périphérique : CANCEL si un geste était actif, puis blocage
+ * avec preuve exigée. */
 int sat_input_reset(SatInput *in, uint64_t now_ms, SatEvent *out);
+/* État relu dans le noyau (EVIOCGKEY / EVIOCGMTSLOTS) : contacts = nombre de
+ * contacts posés, ou -1 si inconnu. 0 lève le blocage (UP si le moteur l'attend). */
+int sat_input_resync(SatInput *in, int contacts, uint64_t now_ms, SatEvent *out);
+/* À l'ouverture : un doigt déjà posé ne doit pas devenir un appui. Bloque si contacts != 0. */
+void sat_input_open_state(SatInput *in, int contacts);
 
 #endif

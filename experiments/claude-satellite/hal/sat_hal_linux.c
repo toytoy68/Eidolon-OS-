@@ -20,8 +20,18 @@ int sat_fbdev_open(const char *path, int rotation, SatFb *fb, void **map_base, s
     if (fd < 0) return -1;
     if (ioctl(fd, FBIOGET_VSCREENINFO, &v) || ioctl(fd, FBIOGET_FSCREENINFO, &f)) { close(fd); return -1; }
     if (f.type != FB_TYPE_PACKED_PIXELS || f.visual != FB_VISUAL_TRUECOLOR) { close(fd); errno = ENOTSUP; return -1; }
-    size_t need = (size_t)f.line_length * v.yres;
-    if (f.smem_len < need) { close(fd); errno = EINVAL; return -1; }
+    /* bornes vérifiées AVANT mmap, en 64 bits : page visible entière dans la mémoire
+     * projetée — dernier octet visible = (yoffset+yres-1)·pas + (xoffset+xres)·octets —
+     * et largeur visible dans le pas */
+    uint64_t bpp_bytes = v.bits_per_pixel / 8u;
+    if (bpp_bytes == 0 || f.line_length == 0 ||
+        ((uint64_t)v.xoffset + v.xres) * bpp_bytes > f.line_length ||
+        v.yres == 0 || v.xres == 0 ||
+        ((uint64_t)v.yoffset + v.yres - 1) * f.line_length + ((uint64_t)v.xoffset + v.xres) * bpp_bytes > f.smem_len ||
+        (v.xres_virtual && (uint64_t)v.xoffset + v.xres > v.xres_virtual) ||
+        (v.yres_virtual && (uint64_t)v.yoffset + v.yres > v.yres_virtual)) {
+        close(fd); errno = EINVAL; return -1;
+    }
     void *m = mmap(NULL, f.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (m == MAP_FAILED) { close(fd); return -1; }
     memset(fb, 0, sizeof *fb);
@@ -65,16 +75,51 @@ int sat_evdev_open(const char *path, SatCalib *c) {
     return fd;   /* pas d'EVIOCGRAB : notre OS est le seul lecteur */
 }
 
+/* État courant relu dans le noyau : nombre de contacts posés, ou -1 si inconnu.
+ * EVIOCGMTSLOTS (TRACKING_ID par slot) puis, à défaut, EVIOCGKEY (BTN_TOUCH). */
+int sat_evdev_contacts(int fd) {
+    struct { uint32_t code; int32_t values[16]; } slots;
+    memset(&slots, 0, sizeof slots);
+    slots.code = ABS_MT_TRACKING_ID;
+    if (ioctl(fd, EVIOCGMTSLOTS(sizeof slots), &slots) >= 0) {
+        int n = 0;
+        for (int i = 0; i < 16; i++) if (slots.values[i] >= 0) n++;
+        return n;
+    }
+    unsigned char keys[KEY_MAX / 8 + 1];
+    memset(keys, 0, sizeof keys);
+    if (ioctl(fd, EVIOCGKEY(sizeof keys), keys) >= 0)
+        return (keys[BTN_TOUCH / 8] >> (BTN_TOUCH % 8)) & 1;
+    return -1;
+}
+
+static void put(SatInput *in, SatEvent *out, int *n, int max, const SatEvent *e) {
+    if (*n < max) { out[(*n)++] = *e; return; }
+    /* sortie pleine : file interne (jamais de perte d'un UP/CANCEL) */
+    in->q[(in->q_head + in->q_len) % SAT_QUEUE] = *e;
+    in->q_len++;
+}
+
 int sat_evdev_read(int fd, SatInput *in, uint64_t now_ms, SatEvent *out, int max) {
-    struct input_event ev[32];
     int n = 0;
-    for (;;) {
+    if (max <= 0) return 0;
+    /* 1. remettre d'abord les gestes en attente, dans l'ordre */
+    while (in->q_len && n < max) { out[n++] = in->q[in->q_head]; in->q_head = (in->q_head + 1) % SAT_QUEUE; in->q_len--; }
+    /* 2. ne lire le noyau que si la file est vide : au plus 32 événements bruts,
+     *    donc au plus 32 gestes, ce qui tient dans la file de SAT_QUEUE = 32 */
+    while (n < max && in->q_len == 0) {
+        struct input_event ev[SAT_QUEUE];
         ssize_t r = read(fd, ev, sizeof ev);
         if (r < 0) return (errno == EAGAIN || errno == EINTR) ? n : -1;
-        if (r == 0) return n;
+        if (r == 0) break;
         if (r % (ssize_t)sizeof ev[0]) { errno = EPROTO; return -1; }   /* taille d'événement inattendue */
-        for (size_t i = 0; i < (size_t)r / sizeof ev[0]; i++)
-            if (n < max && sat_input_feed(in, ev[i].type, ev[i].code, ev[i].value, now_ms, &out[n])) n++;
-        if (n >= max) return n;
+        for (size_t i = 0; i < (size_t)r / sizeof ev[0]; i++) {
+            SatEvent e;
+            if (sat_input_feed(in, ev[i].type, ev[i].code, ev[i].value, now_ms, &e)) put(in, out, &n, max, &e);
+            if (in->want_resync && !in->dropped) {   /* après la trame de perte : relire l'état réel */
+                if (sat_input_resync(in, sat_evdev_contacts(fd), now_ms, &e)) put(in, out, &n, max, &e);
+            }
+        }
     }
+    return n;
 }

@@ -60,3 +60,24 @@ Ce sont **46 vérifications** (+2), qui passent sur l'hôte et sous QEMU. La cop
 - **Résultat exécuté** : page finale « Parler », bouton « Relâcher pour arrêter » affiché ; images **identiques à l'octet près** entre hôte, ARMv5TE (`arm926,vfp=off`) et Tegra 2 émulé.
 - Binaires : 146 Ko (ARMv5TE), 143 Ko (ARMv7-D16).
 - **À mesurer sur appareil** : le chemin XRGB8888 avec rotation coûte nettement plus que le rendu (environ 7 fois sous QEMU ARMv5, valeur sans valeur absolue). Si cela se confirme, les remèdes sont la copie des seules zones modifiées et une conversion par table.
+
+---
+
+## Réponse à la revue HAL de GPT (`074bef1`, sur `15f4f43`) — exécuté
+
+Le harnais de conformité de GPT (`tests/hal_contract_review.c`), adapté seulement à la nouvelle signature de `sat_fbdev_open` (`map_base`), donne **6/6** sur l'hôte, **6/6** sous QEMU ARMv5TE et **6/6** sous QEMU Tegra 2. Il en donnait 0/6 sur `15f4f43`.
+
+| Défaut GPT | Correction |
+|---|---|
+| 1. CANCEL → verrou | Déjà traité dans `1487c3e` (UP « tous levés »), maintenu. |
+| 2. Perte d'un UP quand la sortie est pleine | File interne `SAT_QUEUE = 32` dans `SatInput`. Le noyau n'est lu (32 événements au plus, donc 32 gestes au plus) que quand la file est vide : **aucune perte possible**. Testé avec une capacité 1 : DOWN, puis UP au second appel. |
+| 3. SYN_DROPPED au repos | CANCEL **même au repos**, blocage, et confirmation exigée par un relâchement **explicite** (TRACKING_ID −1, BTN_TOUCH 0, trame MT A vide) **ou** par l'état relu dans le noyau (`sat_evdev_contacts` : `EVIOCGMTSLOTS`, sinon `EVIOCGKEY`). Une trame vide ne prouve rien. État inconnu = reste bloqué. |
+| Ouverture, réveil, coordonnées partielles | `sat_input_open_state()` : un doigt déjà posé (ou un état inconnu) ne devient pas un appui. Pas de DOWN tant que X **et** Y ne sont pas connus. Les positions sont conservées après un relâchement, car le noyau n'envoie que les valeurs qui changent. |
+| 4. Bornes du framebuffer | Avant `mmap`, en 64 bits : `(xoffset + xres)·octets ≤ pas`, `(yoffset + yres − 1)·pas + (xoffset + xres)·octets ≤ smem_len`, offsets ≤ résolution virtuelle, résolutions non nulles. |
+
+**État des tests** :
+
+- HAL : **55 vérifications** (hôte ASan/UBSan, QEMU ARMv5TE et Tegra 2), dont SYN_DROPPED au repos, trames vides sans valeur de preuve, resync noyau −1/1/0, ouverture doigt posé, coordonnée partielle et file de capacité 1.
+- `sat-demo` reconstruit avec le moteur `074bef1`. `sat-demo` en mode appareil appelle `sat_evdev_contacts` à l'ouverture.
+- **Requalification du moteur `074bef1`** : 114 rendus comparés entre hôte, ARMv5TE et ARMv7, 0 différence ; `test_panel` OK sous les deux CPU émulés ; `isa_gate` OK.
+- **Limite** : `EVIOCGMTSLOTS` est lu sur 16 slots au plus. Le comportement sur les pilotes réels des tablettes (atmel_mxt sur P7510, pilotes constructeur des Home) reste à vérifier avec la sonde.
