@@ -101,6 +101,8 @@ PanelRect panel_widget_rect(int w,int h,int i){
     return physical(w,h,(PanelRect){20+(i%4)*192,225+(i/4)*75,184,65});
 }
 PanelRect panel_ptt_rect(int w,int h){return physical(w,h,(PanelRect){280,303,240,51});}
+PanelRect panel_visual_rect(int w,int h){return physical(w,h,(PanelRect){483,174,281,149});}
+PanelRect panel_visual_back_rect(int w,int h){return physical(w,h,(PanelRect){625,75,155,40});}
 PanelRect panel_chat_rect(int w,int h){return physical(w,h,(PanelRect){462,19,130,32});}
 PanelRect panel_chat_send_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){660,keyboard?165:345,120,45});}
 PanelRect panel_chat_keyboard_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){550,keyboard?165:345,104,45});}
@@ -152,7 +154,7 @@ int panel_chat_submit(PanelState*s){
     if(i==s->chat_draft_len)return -1;
     memcpy(s->chat_question,s->chat_draft,s->chat_draft_len+1);s->chat_question_len=s->chat_draft_len;
     s->chat_draft[0]=s->chat_answer[0]=0;s->chat_draft_len=s->chat_answer_len=0;
-    s->chat_phase=CHAT_BUSY;s->chat_visual=0;s->chat_cancel=0;s->chat_scroll=0;s->chat_keyboard=0;return 0;
+    s->chat_phase=CHAT_BUSY;s->chat_visual=0;s->image_loading=0;s->image_received=0;s->chat_cancel=0;s->chat_scroll=0;s->chat_keyboard=0;return 0;
 }
 int panel_chat_append(PanelState*s,const uint8_t*p,size_t n){
     if(!s||s->chat_phase!=CHAT_BUSY||n>PANEL_CHAT_REPLY-s->chat_answer_len||!panel_chat_text_valid(p,n))return -1;
@@ -160,10 +162,64 @@ int panel_chat_append(PanelState*s,const uint8_t*p,size_t n){
     return 0;
 }
 int panel_chat_visual(PanelState*s,int solar,int house){
-    if(s->chat_phase!=CHAT_BUSY||s->chat_visual||solar<0||solar>99999||house<0||house>99999)return -1;
+    if(s->chat_phase!=CHAT_BUSY||s->chat_visual||s->image_loading||solar<0||solar>99999||house<0||house>99999)return -1;
     s->chat_visual=1;s->chat_solar=solar;s->chat_house=house;return 0;
 }
-void panel_chat_finish(PanelState*s){if(s->chat_phase==CHAT_BUSY){s->chat_phase=CHAT_DONE;s->chat_cancel=0;}}
+int panel_visual_attach(PanelState*s,uint16_t*p,size_t capacity){
+    if(!s||s->connected||s->chat_phase==CHAT_BUSY||(p==NULL)!=(capacity==0)||
+       (p&&(capacity<PANEL_IMAGE_PIXELS)))return -1;
+    s->image_pixels=p;s->image_capacity=capacity;s->image_loading=0;s->image_received=0;
+    s->chat_visual=0;return 0;
+}
+int panel_chat_graph(PanelState*s,unsigned style,unsigned unit,unsigned count,unsigned start,unsigned step,const int*v){
+    if(!s||!s->image_pixels||s->chat_phase!=CHAT_BUSY||s->chat_visual||s->image_loading||!v||
+       style<1||style>2||unit<1||unit>3||count<2||count>PANEL_GRAPH_POINTS||start>23||step<1||step>23||
+       (count-1)*step>23-start)return -1;
+    for(unsigned i=0;i<count;i++){
+        int lo=unit==2?-500:0,hi=unit==1?30000:unit==2?800:100;
+        if(v[i]<lo||v[i]>hi)return -1;
+    }
+    s->graph_style=style;s->graph_unit=unit;s->graph_count=count;s->graph_start=start;s->graph_step=step;
+    memcpy(s->graph_values,v,count*sizeof *v);s->chat_visual=2;return 0;
+}
+/* IEEE CRC-32 over canonical big-endian RGB565 octets. TLS authenticates;
+ * this detects incomplete/corrupted raster assembly, not sender identity. */
+static uint32_t crc_octet(uint32_t c,uint8_t v){
+    c^=v;for(unsigned i=0;i<8;i++)c=(c>>1)^((0u-(c&1u))&UINT32_C(0xedb88320));return c;
+}
+int panel_chat_image_begin(PanelState*s,unsigned w,unsigned h,unsigned encoding,uint32_t crc){
+    if(!s||!s->image_pixels||s->chat_phase!=CHAT_BUSY||s->chat_visual||s->image_loading||
+       !w||!h||w>PANEL_IMAGE_WIDTH||h>PANEL_IMAGE_HEIGHT||
+       (size_t)w*h>s->image_capacity||(encoding!=PANEL_IMG_RAW&&encoding!=PANEL_IMG_RLE))return -1;
+    s->image_width=w;s->image_height=h;s->image_encoding=encoding;s->image_expected_crc=crc;
+    s->image_crc=UINT32_MAX;s->image_received=0;s->image_loading=1;return 0;
+}
+int panel_chat_image_chunk(PanelState*s,uint32_t offset,const uint8_t*p,size_t n){
+    if(!s||s->chat_phase!=CHAT_BUSY||!s->image_loading||!p||!n||n>43||offset!=s->image_received)return -1;
+    size_t stride=s->image_encoding==PANEL_IMG_RAW?2:3,total=(size_t)s->image_width*s->image_height,more=0;
+    if(n%stride||offset>=total)return -1;
+    /* First validate the WHOLE chunk, then commit its pixels. */
+    for(size_t i=0;i<n;i+=stride){
+        unsigned run=stride==2?1:p[i];
+        if(!run||run>total-offset-more)return -1;
+        more+=run;
+    }
+    for(size_t i=0;i<n;i+=stride){
+        unsigned run=stride==2?1:p[i];size_t j=i+stride-2;
+        uint16_t v=(uint16_t)((uint16_t)p[j]<<8|p[j+1]);
+        while(run--){
+            s->image_pixels[s->image_received++]=v;
+            s->image_crc=crc_octet(crc_octet(s->image_crc,p[j]),p[j+1]);
+        }
+    }
+    return 0;
+}
+int panel_chat_image_end(PanelState*s){
+    if(!s||s->chat_phase!=CHAT_BUSY||!s->image_loading||s->image_received!=(size_t)s->image_width*s->image_height||
+       (s->image_crc^UINT32_MAX)!=s->image_expected_crc)return -1;
+    s->image_loading=0;s->chat_visual=3;return 0;
+}
+void panel_chat_finish(PanelState*s){if(s->chat_phase==CHAT_BUSY&&!s->image_loading){s->chat_phase=CHAT_DONE;s->chat_cancel=0;s->image_loading=0;}}
 static unsigned chat_scroll_limit(const char*t);
 static PanelRect slot_rect(int w,int h,int i){return physical(w,h,(PanelRect){352+(i%2)*218,119+(i/2)*133,210,125});}
 static int inside(PanelRect r,int x,int y){return x>=r.x&&y>=r.y&&x-r.x<r.w&&y-r.y<r.h;}
@@ -204,7 +260,7 @@ void panel_init(PanelState*s,int voice){
 void panel_cancel(PanelState*s){s->pressing=0;s->press_deadline_ms=0;}
 void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->has_snapshot=0;memset(s->room_has,0,sizeof s->room_has);}s->connected=!!connected;if(!connected){panel_cancel(s);s->chat_send_armed=0;
     if(s->chat_phase==CHAT_BUSY)s->chat_phase=s->chat_cancel?CHAT_STOPPED:CHAT_FAILED;
-    s->chat_cancel=0;}}
+    s->chat_cancel=0;s->image_loading=0;}}
 int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     if(!s->connected || solar<0 || solar>99999 || house<0 || house>99999 || batt<0 || batt>100 || alerts<0 || alerts>99)return -1;
     s->solar_w=solar;s->house_w=house;s->battery_pct=batt;s->alerts=alerts;
@@ -237,11 +293,13 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
     s->pointer_down=1; /* latch before checking coordinates, even outside screen */
     if(!valid){panel_cancel(s);return;}
     if(inside(panel_chat_rect(w,h),x,y)){s->page=PANEL_CHAT;panel_cancel(s);return;}
+    if(s->page==PANEL_VISUAL&&inside(panel_visual_back_rect(w,h),x,y)){s->page=PANEL_CHAT;return;}
     if(s->page==PANEL_CHAT){
         if(inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y)){s->chat_send_armed=s->chat_phase==CHAT_BUSY||(s->connected&&s->chat_capable&&s->chat_draft_len);return;}
         if(inside(panel_chat_keyboard_rect(w,h,s->chat_keyboard),x,y)){s->chat_keyboard=!s->chat_keyboard;return;}
         if(inside(physical(w,h,(PanelRect){20,s->chat_keyboard?165:345,524,45}),x,y)){s->chat_keyboard=1;return;}
         if(!s->chat_keyboard){
+            if(s->chat_visual&&inside(panel_visual_rect(w,h),x,y)){s->page=PANEL_VISUAL;return;}
             if(inside(physical(w,h,(PanelRect){416,178,55,34}),x,y)){if(s->chat_scroll<chat_scroll_limit(s->chat_answer))s->chat_scroll++;return;}
             if(inside(physical(w,h,(PanelRect){416,217,55,34}),x,y)){if(s->chat_scroll)s->chat_scroll--;return;}
         }else for(int i=0;i<34;i++)if(inside(panel_chat_key_rect(w,h,i),x,y)){
@@ -276,7 +334,7 @@ static void header(PanelSurface s,const PanelState*st){
     disc(s,42,26,3,TEXT);
     text(s,58,14,"Eidolon",&title_font,TEXT,BG);
     text(s,60,44,"Satellite",&small_font,DIM,BG);
-    uint16_t chat_bg=st->page==PANEL_CHAT?DARK:CARD2;
+    uint16_t chat_bg=(st->page==PANEL_CHAT||st->page==PANEL_VISUAL)?DARK:CARD2;
     rounded(s,462,19,130,32,12,chat_bg);
     rounded(s,474,27,19,13,3,TEAL);box(s,478,31,11,2,chat_bg);box(s,478,35,7,2,chat_bg);
     text(s,503,24,"Chat",&medium_font,TEAL,chat_bg);
@@ -514,6 +572,92 @@ static void chat_tail(PanelSurface s,int x,int y,int max,const char*t,uint16_t f
     while(*p&&width(&small_font,(const char*)p)>max)(void)glyph_index(&p);
     text(s,x,y,(const char*)p,&small_font,fg,bg);
 }
+static const char*visual_title(const PanelState*s){
+    if(s->chat_visual==1)return "Énergie";
+    if(s->chat_visual==2)return s->graph_unit==1?"Puissance":s->graph_unit==2?"Température":"Batterie";
+    if(s->chat_visual==3)return "Image";
+    return "Visuel";
+}
+static void graph_value(char*out,size_t n,int v,unsigned unit){
+    if(unit==2){int a=v<0?-v:v;snprintf(out,n,"%s%d,%d °C",v<0?"-":"",a/10,a%10);}
+    else snprintf(out,n,"%d%s",v,unit==1?" W":"%");
+}
+/* Chart axes and values are typed numeric data, not remote markup. */
+static void graph_draw(PanelSurface s,const PanelState*st,int x,int y,int w,int h){
+    unsigned count=st->graph_count;
+    if(count<2||count>PANEL_GRAPH_POINTS)return;
+    int lo=st->graph_values[0],hi=lo;
+    for(unsigned i=1;i<count;i++){int v=st->graph_values[i];if(v<lo)lo=v;if(v>hi)hi=v;}
+    if(st->graph_style==2){if(lo>0)lo=0;if(hi<0)hi=0;}
+    if(lo==hi){
+        int min=st->graph_unit==2?-500:0;
+        int max=st->graph_unit==1?30000:st->graph_unit==2?800:100;
+        if(lo>min && st->graph_style!=2)lo--;
+        if(hi<max)hi++;
+        else if(lo==hi)lo--;
+    }
+    int left=x+59,right=x+w-12,top=y+12,bottom=y+h-24;
+    if(right<=left||bottom<=top)return;
+    char n[32];graph_value(n,sizeof n,hi,st->graph_unit);text(s,left-7-width(&small_font,n),top-9,n,&small_font,DIM,CARD2);
+    graph_value(n,sizeof n,lo,st->graph_unit);text(s,left-7-width(&small_font,n),bottom-8,n,&small_font,DIM,CARD2);
+    for(int k=0;k<3;k++)line(s,left,top+(bottom-top)*k/2,right,top+(bottom-top)*k/2,1,EDGE);
+    int lastx=0,lasty=0;
+    for(unsigned i=0;i<count;i++){
+        int v=st->graph_values[i],yy=bottom-(v-lo)*(bottom-top)/(hi-lo),xx;
+        if(st->graph_style==1){
+            xx=left+(int)i*(right-left)/(int)(count-1);
+            if(i)line(s,lastx,lasty,xx,yy,2,TEAL);
+            disc(s,xx,yy,w>400?4:2,TEAL);lastx=xx;lasty=yy;
+        }else{
+            int step=(right-left)/(int)count,zero=bottom-(0-lo)*(bottom-top)/(hi-lo);
+            int bw=step*2/3;if(bw<1)bw=1;xx=left+(int)i*step+(step-bw)/2;
+            int by=yy<zero?yy:zero,bh=yy<zero?zero-yy:yy-zero;
+            if(bh)box(s,xx,by,bw,bh,v<0?BLUE:GOLD);
+            else box(s,xx,zero,bw,1,EDGE);
+        }
+    }
+    snprintf(n,sizeof n,"%02uh",st->graph_start);text(s,left,bottom+4,n,&small_font,DIM,CARD2);
+    snprintf(n,sizeof n,"%02uh",st->graph_start+(count-1)*st->graph_step);
+    text(s,right-width(&small_font,n),bottom+4,n,&small_font,DIM,CARD2);
+}
+static void power_draw(PanelSurface s,const PanelState*st,int x,int y,int w,int h){
+    const int v[]={st->chat_solar,st->chat_house};int max=v[0]>v[1]?v[0]:v[1];if(max<1)max=1;
+    const char*names[]={"Solaire","Maison"};const uint16_t colors[]={GOLD,BLUE};char n[24];
+    for(int i=0;i<2;i++){int yy=y+i*h/2;snprintf(n,sizeof n,"%d W",v[i]);
+        text(s,x,yy,names[i],&small_font,colors[i],CARD2);text(s,x+w-width(&small_font,n),yy,n,&small_font,TEXT,CARD2);
+        int bh=h/2>60?16:8;rounded(s,x,yy+22,w,bh,4,EDGE);if(v[i])rounded(s,x,yy+22,w*v[i]/max,bh,4,colors[i]);}
+}
+/* Preserve aspect ratio in physical pixels at both supported resolutions.
+ * Integer stepping: at most two divides per output row; no per-pixel divide. */
+static void image_draw(PanelSurface s,const PanelState*st,PanelRect logical){
+    if(st->chat_visual!=3||!st->image_pixels||!st->image_width||!st->image_height||
+       st->image_width>PANEL_IMAGE_WIDTH||st->image_height>PANEL_IMAGE_HEIGHT||
+       (size_t)st->image_width*st->image_height>st->image_capacity)return;
+    PanelRect r=physical(s.width,s.height,logical);
+    unsigned iw=st->image_width,ih=st->image_height;
+    int dw=r.w,dh=r.h;
+    if((unsigned)dw*ih>(unsigned)dh*iw)dw=(int)((unsigned)dh*iw/ih);
+    else dh=(int)((unsigned)dw*ih/iw);
+    if(dw<1)dw=1;
+    if(dh<1)dh=1;
+    int ox=r.x+(r.w-dw)/2,oy=r.y+(r.h-dh)/2;
+    if(ox<0||oy<0||ox+dw>s.width||oy+dh>s.height)return;
+    for(int y=0;y<dh;y++){
+        const uint16_t*src=st->image_pixels+((unsigned)y*ih/(unsigned)dh)*iw;
+        uint16_t*dst=s.pixels+(size_t)(oy+y)*s.stride+ox;
+        unsigned sx=0,err=0;
+        for(int x=0;x<dw;x++){dst[x]=src[sx];err+=iw;while(err>=(unsigned)dw){sx++;err-=(unsigned)dw;}}
+    }
+}
+static void visual_full(PanelSurface s,const PanelState*st){
+    text(s,20,75,visual_title(st),&title_font,TEXT,BG);
+    rounded(s,625,75,155,40,11,CARD2);ct(s,625,85,155,"Retour au chat",&medium_font,TEAL,CARD2);
+    rounded(s,20,122,760,267,16,CARD2);
+    if(st->chat_visual==1)power_draw(s,st,48,160,704,190);
+    else if(st->chat_visual==2)graph_draw(s,st,50,148,700,221);
+    else if(st->chat_visual==3)image_draw(s,st,(PanelRect){31,132,738,247});
+    else ct(s,20,240,760,"Aucun visuel joint",&medium_font,DIM,CARD2);
+}
 static void chat_view(PanelSurface s,const PanelState*st){
     int kb=st->chat_keyboard,busy=st->chat_phase==CHAT_BUSY;
     int online=st->connected&&st->chat_capable;
@@ -538,14 +682,18 @@ static void chat_view(PanelSurface s,const PanelState*st){
         rounded(s,416,178,55,34,8,CARD2);ct(s,416,185,55,"Haut",&small_font,DIM,CARD2);
         rounded(s,416,217,55,34,8,CARD2);ct(s,416,224,55,"Bas",&small_font,DIM,CARD2);
         rounded(s,483,174,281,149,12,CARD2);
-        text(s,497,181,"Visuel",&medium_font,TEXT,CARD2);
-        if(st->chat_visual){
-            const int v[]={st->chat_solar,st->chat_house};int max=v[0]>v[1]?v[0]:v[1];if(max<1)max=1;
-            const char*names[]={"Solaire","Maison"};const uint16_t colors[]={GOLD,BLUE};char n[24];
-            for(int i=0;i<2;i++){int yy=220+i*47;snprintf(n,sizeof n,"%d W",v[i]);
-                text(s,497,yy,names[i],&small_font,colors[i],CARD2);text(s,748-width(&small_font,n),yy,n,&small_font,TEXT,CARD2);
-                rounded(s,497,yy+22,251,8,4,EDGE);if(v[i])rounded(s,497,yy+22,251*v[i]/max,8,4,colors[i]);}
-        }else{text(s,497,230,"Aucun visuel joint",&small_font,DIM,CARD2);}
+        text(s,497,181,visual_title(st),&medium_font,TEXT,CARD2);
+        if(st->chat_visual)text(s,748-width(&small_font,"Agrandir"),186,"Agrandir",&small_font,TEAL,CARD2);
+        if(st->chat_visual==1)power_draw(s,st,497,220,251,94);
+        else if(st->chat_visual==2)graph_draw(s,st,498,213,250,104);
+        else if(st->chat_visual==3)image_draw(s,st,(PanelRect){496,210,255,104});
+        else if(st->image_loading){
+            char n[32];unsigned total=st->image_width*st->image_height;
+            unsigned pct=total?(unsigned)(st->image_received*100/total):0;
+            text(s,497,222,"Chargement de l'image",&small_font,DIM,CARD2);
+            snprintf(n,sizeof n,"%u%%",pct);text(s,497,248,n,&medium_font,TEAL,CARD2);
+            rounded(s,497,280,251,8,4,EDGE);if(pct)rounded(s,497,280,(int)(251*pct/100),8,4,TEAL);
+        }else text(s,497,230,"Aucun visuel joint",&small_font,DIM,CARD2);
 
     }
     int y=kb?165:345;
@@ -584,6 +732,7 @@ int panel_draw(const PanelState*st,PanelSurface s){
     }else if(st->page==PANEL_VOICE)voice(s,st);
     else if(st->page==PANEL_MEDIA)media(s);
     else if(st->page==PANEL_CHAT)chat_view(s,st);
+    else if(st->page==PANEL_VISUAL)visual_full(s,st);
     else status(s,st);
     navigation(s,st);return 0;
 }

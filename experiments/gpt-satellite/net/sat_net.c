@@ -27,7 +27,7 @@ void sat_retry_failed(SatRetry*r,uint64_t now){
 }
 void sat_retry_healthy(SatRetry*r){r->failures=0;r->next_ms=0;}
 void sat_client_init(SatClient*c,PanelState*p){
-    memset(c,0,sizeof *c);c->panel=p;c->caps=SAT_CAP_DISPLAY|(p->voice_capable?SAT_CAP_VOICE:0)|(p->chat_capable?SAT_CAP_CHAT:0);
+    memset(c,0,sizeof *c);c->panel=p;c->caps=SAT_CAP_DISPLAY|(p->voice_capable?SAT_CAP_VOICE:0)|(p->chat_capable?SAT_CAP_CHAT:0)|((p->chat_capable&&p->image_pixels)?SAT_CAP_VISUAL:0);
 }
 void sat_client_close(SatClient*c){
     PanelState*p=c->panel;panel_connect(p,0);sat_client_init(c,p);
@@ -137,11 +137,24 @@ int sat_client_accept(SatClient*c,uint64_t now,const SatFrame*f){
         if(!(c->caps&SAT_CAP_CHAT)||c->panel->chat_phase!=CHAT_BUSY||f->type!=SAT_CHAT_CHUNK||!f->len)return fail(c);
         if(d[0]==0&&f->len==1){/* WAIT */}
         else if(d[0]==1&&f->len>1){if(panel_chat_append(c->panel,d+1,f->len-1))return fail(c);}
-        else if(d[0]==2&&f->len==1&&(c->panel->chat_answer_len||c->panel->chat_visual)){panel_chat_finish(c->panel);c->chat_stage=0;c->chat_deadline=0;}
+        else if(d[0]==2&&f->len==1&&!c->panel->image_loading&&(c->panel->chat_answer_len||c->panel->chat_visual)){panel_chat_finish(c->panel);c->chat_stage=0;c->chat_deadline=0;}
         else if(d[0]==3&&f->len==10&&d[1]==1&&u32(d+2)<=99999&&u32(d+6)<=99999){
             if(panel_chat_visual(c->panel,(int)u32(d+2),(int)u32(d+6)))return fail(c);
+        }else if(d[0]==4&&(c->caps&SAT_CAP_VISUAL)&&f->len>=10&&d[3]>=2&&d[3]<=PANEL_GRAPH_POINTS&&f->len==6+2*d[3]){
+            int values[PANEL_GRAPH_POINTS];
+            for(unsigned i=0;i<d[3];i++)values[i]=s16(d+6+2*i);
+            if(panel_chat_graph(c->panel,d[1],d[2],d[3],d[4],d[5],values))return fail(c);
+        }else if(d[0]==5&&(c->caps&SAT_CAP_VISUAL)&&f->len==10){
+            if(panel_chat_image_begin(c->panel,u16(d+1),u16(d+3),d[5],u32(d+6)))return fail(c);
+        }else if(d[0]==6&&(c->caps&SAT_CAP_VISUAL)&&f->len>=7){
+            if(panel_chat_image_chunk(c->panel,u32(d+1),d+5,f->len-5))return fail(c);
+        }else if(d[0]==7&&(c->caps&SAT_CAP_VISUAL)&&f->len==1){
+            if(panel_chat_image_end(c->panel))return fail(c);
         }else return fail(c);
-        c->chat_next_ms=now>UINT64_MAX-SAT_CHAT_POLL_MS?UINT64_MAX:now+SAT_CHAT_POLL_MS;
+        /* Pixel chunks are pulled as soon as the UI loop is ready. WAIT and
+         * text still use the existing interval; one request remains in flight. */
+        c->chat_next_ms=c->panel->image_loading&&(d[0]==5||d[0]==6)?now:
+            now>UINT64_MAX-SAT_CHAT_POLL_MS?UINT64_MAX:now+SAT_CHAT_POLL_MS;
         break;
     case SAT_VOICE_BEGIN:
         if(f->type!=SAT_VOICE_ACK||f->len!=1||d[0]!=1||!c->panel->pressing)return fail(c);

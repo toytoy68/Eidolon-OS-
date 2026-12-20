@@ -102,3 +102,17 @@ Voir [le rapport](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-chat-na
 
 Aperçus générés par le moteur : [800×480](previews/chat-800.png),
 [clavier](previews/chat-keyboard-800.png), [1280×800](previews/chat-1280.png).
+
+### Visuels étendus (lot suivant)
+Extension optionnelle `SAT_CAP_VISUAL` : courbe, histogramme et image
+RGB565 (320×240 maximum, 150 KiB d'arène fournie par l'intégrateur). Le
+toucher ouvre l'encart dans une page agrandie ; pas de décodeur PNG/JPEG
+ni de moteur Web embarqué. Le relais convertit éventuellement des fichiers
+locaux avec Pillow ; le labo ne sert que des données synthétiques.
+[Contrat, limites, tests et intégration](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-visuels-chat.md).
+
+Aperçus réels du moteur après réception TLS : [image](previews/visuel-image-800.png),
+[image agrandie](previews/visuel-image-plein-ecran-1280.png),
+[courbe](previews/visuel-courbe-800.png),
+[courbe agrandie](previews/visuel-courbe-plein-ecran-1280.png),
+[histogramme](previews/visuel-histogramme-800.png).
