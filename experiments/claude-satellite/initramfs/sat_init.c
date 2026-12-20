@@ -120,7 +120,30 @@ static void fallback_pattern(int rotation) {
     sat_fbdev_close(fd, base, len);
 }
 
+/* sat-demo ne doit jamais se terminer en service : QUEL QUE SOIT le code
+ * (0 arrêt, 4 tactile perdu, autre erreur, signal), la mire prend le relais,
+ * pour qu'aucun écran ne reste figé (ni en état PTT). */
+static void demo_ended(int r, int rotation) {
+    const char *why = r == 0 ? "arrêt" : r == 4 ? "tactile perdu" : r == 3 ? "périphérique absent" :
+                      r == 127 ? "sat-demo absent" : r >= 128 ? "tué par un signal" : "erreur";
+    char b[16]; snprintf(b, sizeof b, "%d", r);
+    logf_("sat-demo terminé (code %s)", b);
+    logf_("cause : %s → mire de secours", why);
+    fallback_pattern(rotation);
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 5 && !strcmp(argv[1], "--dry-run") && !strcmp(argv[3], "--supervise-test")) {
+        /* banc : exécute RÉELLEMENT PROG ARGS (hors PID 1, aucun montage) puis
+         * applique la même décision qu'en service ; la mire reste simulée */
+        dry = 1; snprintf(root, sizeof root, "%s", argv[2]);
+        pid_t p = fork();
+        if (p < 0) return 1;
+        if (p == 0) { execv(argv[4], argv + 4); _exit(127); }
+        int st; while (waitpid(p, &st, 0) < 0) if (errno != EINTR) return 1;
+        demo_ended(WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st), 0);
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "--dry-run")) { dry = 1; snprintf(root, sizeof root, "%s", argv[2]); }
     else if (getpid() != 1) { fprintf(stderr, "sat-init : PID 1 seulement (ou --dry-run RACINE)\n"); return 2; }
     logf_("Eidolon Satellite — image RAM de démonstration (%s)", "aucune écriture de stockage");
@@ -148,7 +171,7 @@ int main(int argc, char **argv) {
         av[k] = NULL;
         logf_("écran tactile : %s", touch);
         r = run(av);
-        if (r) { logf_("sat-demo terminé en erreur : %s", "mire de secours"); fallback_pattern(o.rotation); }
+        demo_ended(r, o.rotation);
     }
     if (dry) return 0;
     logf_("attente (PID 1 ne quitte jamais ; couper l'alimentation ou %s)", "redémarrer par les touches");

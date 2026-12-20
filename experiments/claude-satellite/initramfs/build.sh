@@ -24,16 +24,37 @@ if [ $P = armv5te ]; then
   GATE="$GATE --musl-rt-libc $S/armv5te/lib/libc.a --musl-rt-sha256 $H5"
 fi
 M="python3 $HERE/mkinitramfs.py"
-$M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.cpio.gz"
-$M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.again.cpio.gz" >/dev/null
-cmp -s "$OUT/initramfs-$P.cpio.gz" "$OUT/initramfs-$P.again.cpio.gz" && echo "REPRODUCTIBLE : deux archives identiques" \
-  || { echo "ÉCHEC : archive non reproductible"; exit 1; }
+# Fail-closed (revue GPT) : chaque garde écrit dans un fichier, son code est
+# vérifié AVANT affichage (pas de tube qui masque l'échec en sh POSIX).
+# SAT_FAULT=repro|r10|gate|dryrun|negatifs injecte un échec réel dans la garde
+# nommée (test_build_failclosed.sh vérifie que la construction échoue).
+F=${SAT_FAULT:-}
+guard() { name=$1; shift; log="$OUT/guard-$name-$P.log"
+  if "$@" >"$log" 2>&1; then tail -1 "$log" | sed "s/^/[$name] /"
+  else rc=$?; echo "ÉCHEC garde « $name » (code $rc) :" >&2; sed 's/^/  /' "$log" >&2; exit 1; fi; }
+SHA() { sha256sum "$1" | cut -d' ' -f1; }
+SHAS="--sha init=$(SHA "$OUT/sat-init-$P") --sha bin/sat-probe=$(SHA "$OUT/sat-probe-$P") --sha bin/sat-demo=$(SHA "$OUT/sat-demo-$P")"
+guard construction $M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.cpio.gz"
+guard construction2 $M --init "$OUT/sat-init-$P" --probe "$OUT/sat-probe-$P" --demo "$OUT/sat-demo-$P" --out "$OUT/initramfs-$P.again.cpio.gz"
+[ "$F" = repro ] && printf X >>"$OUT/initramfs-$P.again.cpio.gz"
+guard reproductible cmp "$OUT/initramfs-$P.cpio.gz" "$OUT/initramfs-$P.again.cpio.gz"
+echo "REPRODUCTIBLE : deux archives identiques"
 rm -f "$OUT/initramfs-$P.again.cpio.gz"
-R="$OUT/racine-$P"; rm -rf "$R"; $M --extract "$OUT/initramfs-$P.cpio.gz" "$R" >/dev/null
-$GATE "$R" | tail -1
+R="$OUT/racine-$P"; rm -rf "$R"
+[ "$F" = r10 ] && SHAS_X="--sha init=$(printf '%064d' 0) --sha bin/sat-probe=$(SHA "$OUT/sat-probe-$P") --sha bin/sat-demo=$(SHA "$OUT/sat-demo-$P")" || SHAS_X=$SHAS
+# shellcheck disable=SC2086
+guard r10-extraction $M --extract "$OUT/initramfs-$P.cpio.gz" "$R" $SHAS_X
+[ "$F" = gate ] && cp /bin/true "$R/bin/intrus"
+guard isa $GATE "$R"
 # essai de sat-init hors PID 1 : aucun montage, aucun exec ; racine extraite
 mkdir -p "$R/proc" && printf 'console=tty0 sat.rotation=90 sat.demo_data\n' >"$R/proc/cmdline"
-qemu-arm -cpu "$CPU" "$R/init" --dry-run "$R" 2>&1 | sed 's/^/  /'
+DRY="--dry-run"; [ "$F" = dryrun ] && DRY="--dry-runX"
+guard essai-pid1 qemu-arm -cpu "$CPU" "$R/init" $DRY "$R"
+sed 's/^/  /' "$OUT/guard-essai-pid1-$P.log"
 rm -rf "$R/proc"
 ls -l "$OUT/initramfs-$P.cpio.gz" | awk '{print "initramfs " $5 " octets"}'
-python3 "$HERE/test_r10.py" "$OUT/initramfs-$P.cpio.gz" | tail -1
+# shellcheck disable=SC2086
+NEG="$OUT/initramfs-$P.cpio.gz"; [ "$F" = negatifs ] && NEG="$OUT/sat-init-$P"
+guard negatifs python3 "$HERE/test_r10.py" "$NEG" $(echo $SHAS | sed 's/--sha //g')
+guard supervision sh "$HERE/test_supervision.sh" "$P" "$OUT"
+echo "CONSTRUCTION OK ($P)"

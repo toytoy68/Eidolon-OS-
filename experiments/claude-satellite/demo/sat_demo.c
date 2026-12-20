@@ -45,7 +45,9 @@ static uint64_t mono_us(void) {
 }
 static int usage(void) {
     fprintf(stderr, "usage : sat-demo --fb /dev/fbN --input /dev/input/eventN [options]\n"
-                    "        sat-demo --sim-fb LxH:BPP:ROT --events F --out F.ppm [options]\n");
+                    "        sat-demo --sim-fb LxH:BPP:ROT --events F --out F.ppm [options]\n"
+                    "        sat-demo --sim-fb LxH:BPP:ROT --input FIFO [--out F.ppm] [options]   (banc)\n"
+                    "codes : 0 arrêt demandé ; 2 usage ; 3 périphérique absent ; 4 périphérique perdu\n");
     return 2;
 }
 static PanelPointerEvent map(SatEvType t) {
@@ -82,7 +84,10 @@ int main(int argc, char **argv) {
         else return usage();
     }
     int simulate = sim != NULL;
-    if (simulate ? !(events && out) || fb_path || in_path : !(fb_path && in_path)) return usage();
+    /* --sim-fb + --input FIFO : banc « temps réel » (poll, perte du périphérique)
+     * sans ioctl evdev ; --sim-fb + --events + --out : rejeu déterministe. */
+    int live_sim = simulate && in_path;
+    if (simulate ? fb_path || (live_sim ? events != NULL : !(events && out)) : !(fb_path && in_path)) return usage();
 
     /* ---------- écran ---------- */
     SatFb fb; size_t map_len = 0; void *map_base = NULL; int fbfd = -1; uint8_t *simmem = NULL;
@@ -115,7 +120,11 @@ int main(int argc, char **argv) {
 
     /* ---------- tactile ---------- */
     int evfd;
-    if (simulate) {
+    if (live_sim) {
+        evfd = open(in_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (evfd < 0) { fprintf(stderr, "entrée %s : %s\n", in_path, strerror(errno)); return 3; }
+        cal.min_x = 0; cal.max_x = 4095; cal.min_y = 0; cal.max_y = 4095;
+    } else if (simulate) {
         evfd = open(events, O_RDONLY | O_CLOEXEC);
         if (evfd < 0) { fprintf(stderr, "événements %s : %s\n", events, strerror(errno)); return 3; }
         cal.min_x = 0; cal.max_x = 4095; cal.min_y = 0; cal.max_y = 4095;
@@ -135,7 +144,8 @@ int main(int argc, char **argv) {
             cal.swap_xy ? " swap" : "", cal.invert_x ? " inv-x" : "", cal.invert_y ? " inv-y" : "");
 
     /* ---------- état de l'interface ---------- */
-    uint64_t t0 = simulate ? 1000 : mono_ms(), now = t0;
+    int replay = simulate && !live_sim;
+    uint64_t t0 = replay ? 1000 : mono_ms(), now = t0;
     PanelState st; panel_init(&st, 1); panel_tick(&st, now);
     if (demo) {   /* données SYNTHÉTIQUES, affichées comme telles par le moteur */
         panel_connect(&st, 1);
@@ -151,10 +161,10 @@ int main(int argc, char **argv) {
     signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
     Stats stx = {0};
     uint64_t last_draw = 0;
-    int dirty = 1, eof = 0;
+    int dirty = 1, eof = 0, lost = 0;
     while (!stop) {
         SatEvent ev[16]; int n;
-        if (simulate) {
+        if (replay) {
             /* rejoue au plus 4 événements bruts par pas de 20 ms */
             n = 0;
             struct input_event raw[4];
@@ -170,17 +180,17 @@ int main(int argc, char **argv) {
             struct pollfd p = { evfd, POLLIN, 0 };
             int pr = poll(&p, 1, sat_input_pending(&in) ? 0 : 100);
             now = mono_ms();
-            if (pr < 0 && errno != EINTR) break;
+            if (pr < 0 && errno != EINTR) { lost = 1; fprintf(stderr, "poll : %s\n", strerror(errno)); break; }
             if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {   /* périphérique perdu */
                 SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
-                fprintf(stderr, "tactile perdu (poll 0x%x)\n", (unsigned)p.revents); break;
+                fprintf(stderr, "tactile perdu (poll 0x%x)\n", (unsigned)p.revents); lost = 1; break;
             }
             n = 0;
             if ((pr > 0 && (p.revents & POLLIN)) || sat_input_pending(&in)) {
                 n = sat_evdev_read(evfd, &in, now, ev, 16);
                 if (n < 0) {   /* périphérique perdu : CANCEL, puis arrêt propre */
                     SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
-                    fprintf(stderr, "tactile perdu : %s\n", strerror(errno)); break;
+                    fprintf(stderr, "tactile perdu : %s\n", strerror(errno)); lost = 1; break;
                 }
             }
             if (seconds > 0 && now - t0 >= (uint64_t)seconds * 1000u) break;
@@ -199,12 +209,18 @@ int main(int argc, char **argv) {
             if (stx.n % 50 == 0) stats_print(&stx, "intermédiaire");
             last_draw = now; dirty = 0;
         }
-        if (simulate && eof) break;
+        if (replay && eof) break;
+    }
+    if (lost) {
+        /* jamais d'écran figé en état PTT : relâchement forcé du moteur puis une
+         * dernière image sans appui, avant de rendre la main à sat-init (mire) */
+        panel_cancel(&st); panel_tick(&st, now);
+        if (!panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
     }
     stats_print(&stx, "fin");
-    fprintf(stderr, "[sat-demo] page finale %d\n", (int)st.page);
+    fprintf(stderr, "[sat-demo] page finale %d appui %d%s\n", (int)st.page, st.pressing, lost ? " (périphérique perdu)" : "");
 
-    if (simulate) {   /* image du framebuffer simulé, tel qu'il serait affiché */
+    if (simulate && out) {   /* image du framebuffer simulé, tel qu'il serait affiché */
         FILE *f = fopen(out, "wb");
         if (!f) { fprintf(stderr, "%s : %s\n", out, strerror(errno)); return 1; }
         fprintf(f, "P6\n%d %d\n255\n", fb.xres, fb.yres);
@@ -217,10 +233,13 @@ int main(int argc, char **argv) {
             fwrite(p, 1, 3, f);
         }
         fclose(f);
+    }
+    if (simulate) {
         free(simmem);
     } else {
         sat_fbdev_close(fbfd, map_base, map_len);
     }
     close(evfd); free(buf);
-    return 0;
+    /* 0 : arrêt demandé (signal, --seconds, fin du rejeu) ; 4 : périphérique perdu */
+    return lost ? 4 : 0;
 }
