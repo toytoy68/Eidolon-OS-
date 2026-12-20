@@ -201,6 +201,16 @@ int main(int argc, char **argv) {
         if (panel_visual_attach(&st, arena, PANEL_IMAGE_PIXELS)) { fprintf(stderr, "arène visuelle refusée\n"); return 3; }
         fprintf(stderr, "[sat-demo] labo chat : capacité CHAT + VISUAL, arène %zu octets\n", sizeof arena);
     }
+    /* plusieurs questions séparées par « || », posées l'une après l'autre (conversation multi-tours) */
+    char lab_q[8][PANEL_CHAT_PROMPT + 1]; int lab_n = 0, lab_i = 0; uint64_t lab_next = 0;
+    if (lab_chat) {
+        const char *q = lab_chat;
+        while (*q && lab_n < 8) {
+            const char *e = strstr(q, " || "); size_t l = e ? (size_t)(e - q) : strlen(q);
+            if (l > PANEL_CHAT_PROMPT) return usage();
+            memcpy(lab_q[lab_n], q, l); lab_q[lab_n++][l] = 0; q = e ? e + 4 : q + l;
+        }
+    }
     int chat_sent = 0, prev_visual = 0; uint64_t chat_t0 = 0; PanelChatPhase prev_phase = st.chat_phase;
 #endif
     if (net && satnet_init(&netw, &st, &ncfg)) return 3;
@@ -280,11 +290,11 @@ int main(int argc, char **argv) {
                 if (st.connected != was || st.has_snapshot != ws) dirty = 1;
 #ifdef SAT_LAB
                 if (lab_chat) {
-                    if (st.connected && !chat_sent && st.chat_phase != CHAT_BUSY) {
+                    if (st.connected && !chat_sent && lab_i < lab_n && st.chat_phase != CHAT_BUSY && now >= lab_next) {
                         st.page = PANEL_CHAT;
-                        if (!panel_chat_edit(&st, lab_chat) && !panel_chat_submit(&st)) {
+                        if (!panel_chat_edit(&st, lab_q[lab_i]) && !panel_chat_submit(&st)) {
                             chat_sent = 1; chat_t0 = now; dirty = 1;
-                            fprintf(stderr, "[sat-demo] labo chat : question envoyée\n");
+                            fprintf(stderr, "[sat-demo] labo chat : question %d envoyée\n", lab_i + 1);
                         }
                     }
                     if (st.chat_visual != prev_visual) {
@@ -293,7 +303,14 @@ int main(int argc, char **argv) {
                         prev_visual = st.chat_visual; dirty = 1;
                     }
                     if (st.chat_phase != prev_phase) {
-                        if (st.chat_phase == CHAT_DONE) fprintf(stderr, "[sat-demo] réponse complète en %llu ms\n", (unsigned long long)(now - chat_t0));
+                        if (st.chat_phase == CHAT_DONE) {
+                            fprintf(stderr, "[sat-demo] réponse complète en %llu ms\n", (unsigned long long)(now - chat_t0));
+                            char t[161]; size_t k = 0;   /* extrait affiché : ASCII imprimable, le reste en « . » */
+                            for (size_t j = 0; j < st.chat_answer_len && k < sizeof t - 1; j++)
+                                t[k++] = st.chat_answer[j] >= 0x20 && st.chat_answer[j] < 0x7f ? st.chat_answer[j] : '.';
+                            t[k] = 0; fprintf(stderr, "[sat-demo] réponse %d : %s\n", lab_i + 1, t);
+                            lab_i++; chat_sent = 0; lab_next = now + 500;   /* question suivante */
+                        }
                         prev_phase = st.chat_phase; dirty = 1;
                     }
                     if (!st.connected && chat_sent && st.chat_phase != CHAT_BUSY && st.chat_phase != CHAT_DONE) chat_sent = 0;   /* reposer après reconnexion */

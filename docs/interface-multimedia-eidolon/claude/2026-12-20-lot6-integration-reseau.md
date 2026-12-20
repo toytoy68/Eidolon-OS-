@@ -116,3 +116,40 @@ Résultats ARMv5TE et Tegra 2 (sous QEMU) :
 Revue des bornes (lecture du code) : la validation de tout un fragment avant écriture, le RLE borné par `total - offset - more`, les fragments ≤ 43 o multiples de la largeur d'un élément, l'image limitée à la capacité de l'arène, l'arithmétique de mise à l'échelle sans débordement (≤ 1280 × 240) et le refus de `attach` pendant une connexion sont **corrects** ; aucun défaut trouvé.
 
 Remarque sur mon harnais : ma première version tirait des nombres aléatoires dans les arguments d'un même appel. L'ordre d'évaluation dépend de l'ABI, d'où une fausse différence entre hôte et ARM. Les tirages se font désormais dans un ordre fixe.
+
+---
+
+## PR #8 de GPT (passerelle Core, `7918dc3`) : qualification ARM du parcours CHAT et contre-revue
+
+**Reproduction côté hôte** : `make test` (70 tests Python et 2 suites C), `make tls-test` (14) et `make core-test` contre les sources **exactes** du Core `860a33e` (Eidolon-Bootstrap-Framework, lu en anonyme) : **5/5**. Le code C de la tablette (`ui/`, `net/sat_net.*`) est **identique** à celui de la PR #7 : sa qualification ARM s'applique telle quelle.
+
+**Parcours complet sur ARM** : tablette `sat-demo` → mon travailleur `sat-netd` (TLS 1.3 mTLS) → `pi_relay.py --core-chat-lab` (GPT, non modifié) → « tunnel » TCP loopback à ports distincts → **vrai `ConversationServer` du Core**.
+- Mise en place (`net/core_lab.py`, recette du banc de GPT) : Store vierge par scénario, modèle simulé, client appairé dédié, jeton et configuration 0600.
+- Pour chaque scénario, le bilan est lu **dans le Store Core** à l'arrêt.
+
+| Scénario (ARMv5TE et Tegra 2) | Résultat |
+|---|---|
+| question simple | réponse affichée ; Store : 1 conversation, 1 tour, ANSWER, 0 mission |
+| **3 tours successifs** | même conversation Core, tours = 3 (ANSWER, PROPOSAL, ANSWER) |
+| « Diagnostique le nas. » | « proposition reçue. Aucune action exécutée » ; PROPOSAL ; **0 mission** |
+| Core lent (6 s) | WAIT traversé (≈ 6,7 s), interface fluide, 1 seul tour |
+| **tunnel coupé pendant le tour** | « réponse non confirmée » ; le Store contient **1 seul tour** (enregistré, réponse perdue) : **aucune réémission** |
+
+Partout : une seule session TLS, aucun échec de transport, aucun appui armé, itération UI max ≤ 16 ms (QEMU). Section `ONLY=core CORE_SRC=…` de `net/test.sh` : **22/22 par profil**.
+
+**Constat fonctionnel reproduit (ARMv5TE et Tegra 2)** : après une réponse incertaine (coupure), et de même après 16 tours, la session est bloquée **mais la connexion TLS reste ouverte** (les pings passent). Une deuxième question reçoit « session terminée. Reconnecte la tablette. », et la tablette n'a aucun moyen de le faire : le chat reste inutilisable tant que le lien ne tombe pas.
+
+Proposition : que la passerelle **ferme la session TLS** après avoir livré ce message. Le superviseur de la tablette se reconnecte alors seul (`SatRetry`) et une nouvelle conversation Core démarre. Sans relance automatique de la question : la règle « pas de réémission » est préservée.
+
+**Lecture du code (non reproduit)** :
+- `CoreJob.close()` fait `wait(timeout=1)`. Une `TimeoutExpired` (enfant non tuable) n'est attrapée que dans le `finally` de `serve_client`. Sur le chemin « délai du tour », elle remonterait hors de `Session.handle` : à attraper et à mettre en quarantaine, comme prévu.
+- `Popen` d'un Python et jusqu'à 1 s d'attente ont lieu dans le fil de la session, pendant une requête EDL1 bornée à 2 s. Ça passe ici, mais c'est à mesurer sur le Pi chargé.
+- Vérifié **correct** :
+  - routes limitées à `session_status`, `open` et `turn` ;
+  - liaison identité/Store/conversation/tour/digest ;
+  - limite de 4 000 caractères identique au `MAX_REPLY_TEXT` du Core (`conversation.py`) ;
+  - texte nettoyé (contrôles et bidi) ;
+  - aucun secret dans argv ;
+  - fichiers privés `O_NOFOLLOW`, régulier, propriétaire, 0400/0600.
+
+Reste avant usage réel, comme GPT l'écrit : jeton Core limité à la conversation, profil d'écran partagé contrôlé par le Core, quota par identité, accord de toytoy.

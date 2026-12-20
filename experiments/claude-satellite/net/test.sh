@@ -131,7 +131,7 @@ common() { nm=$1; pg=${PAGE:-1}
 want() { nm=$1; pat=$2; d=$3; if grep -qE "$pat" "$nm.log"; then ok "$nm : $d"; else ko "$nm : $d (motif « $pat » absent)" "$nm.log"; fi; }
 
 ONLY=${ONLY:-tout}
-[ "$ONLY" = chat ] || for n in $PROFILS; do
+{ [ "$ONLY" = chat ] || [ "$ONLY" = core ]; } || for n in $PROFILS; do
   run "$n-nominal" $n 8 "$PORT" "./netd-$n.sh"; common "$n-nominal"
   want "$n-nominal" "WELCOME : panneau connecté" "WELCOME après AUTH_OK"
   want "$n-nominal" "réseau : connecté 1, instantané 1, horloge 1" "instantané et horloge reçus"
@@ -169,7 +169,7 @@ ONLY=${ONLY:-tout}
 done
 # --- labo chat et visuels (PR #7 de GPT), données fictives, relais --chat-lab --visual-lab ---
 VPORT=$(freeport); relay "$VPORT" --chat-lab --visual-lab
-[ "$ONLY" = base ] || for n in $PROFILS; do
+[ "$ONLY" = base ] || [ "$ONLY" = core ] || for n in $PROFILS; do
   for q in "courbe:Montre la courbe solaire:visuel 2 reçu" "histogramme:Montre l'histogramme des températures:visuel 2 reçu" \
            "image-rle:Montre une image de la maison:visuel 3 reçu" "image-raw:Montre une image détaillée:visuel 3 reçu"; do
     t=${q%%:*}; r=${q#*:}; txt=${r%%:*}; pat=${r#*:}
@@ -200,7 +200,40 @@ VPORT=$(freeport); relay "$VPORT" --chat-lab --visual-lab
   want "$n-chat-perte" "visuel 3 reçu en [0-9]+ ms \(320x240\)" "question reposée et image complète après reconnexion"
   pkill -f "relay_max.py $G/relay --port $MX" 2>/dev/null || true
 done
-[ "$ONLY" = chat ] && { [ -n "${KEEP_LOGS:-}" ] && cp "$W"/*.log "$KEEP_LOGS"/ 2>/dev/null; echo "RÉSUMÉ intégration réseau : réussis=$pass échoués=$fail (section chat seule)"; [ $fail -eq 0 ]; exit; }
+# --- parcours CHAT vers le VRAI code de l'API Core (PR #8), Core éphémère, modèle simulé ---
+if [ -n "${CORE_SRC:-}" ] && [ "$ONLY" != base ]; then
+  for n in $PROFILS; do
+    for q in "nominal:Bonjour:Core .labo.:tours=1 missions=0 types=ANSWER" \
+             "multitour:Bonjour || Diagnostique le nas. || Merci:Core .labo.:conversations=1 tours=3 missions=0 types=ANSWER,PROPOSAL," \
+             "nas:Diagnostique le nas.:Aucune action ex..cut..e:tours=1 missions=0 types=PROPOSAL" \
+             "patiente:Patiente un peu:Core .labo.:tours=1 missions=0" \
+             "coupure:Coupure du tunnel || Bonjour:non confirm..e:tours=1 missions=0"; do
+      t=${q%%:*}; r=${q#*:}; txt=${r%%:*}; r=${r#*:}; ans=${r%%:*}; bil=${r#*:}
+      mkdir -p "core-$n-$t"; cp ca.crt eidolon-pi-lab.crt eidolon-pi-lab.key "core-$n-$t/"
+      python3 "$HERE/core_lab.py" "$CORE_SRC" "$G" "$W/core-$n-$t" tablet-lab.crt >"core-$n-$t.out" 2>"core-$n-$t.err" & CL=$!; PIDS="$PIDS $CL"
+      for i in $(seq 100); do grep -q "^PRÊT" "core-$n-$t.out" 2>/dev/null && break; sleep 0.1; done
+      CP=$(sed -n 's/^PRÊT //p' "core-$n-$t.out")
+      [ -n "$CP" ] || { ko "$n-core-$t : Core de labo non démarré" "core-$n-$t.err"; continue; }
+      NOEV=1; PAGE=6; run "$n-core-$t" $n "${CORE_S:-18}" "$CP" "./netd-$n.sh" --lab-chat "$txt"; common "$n-core-$t"; NOEV=; PAGE=
+      kill -TERM $CL; wait $CL 2>/dev/null || true
+      want "$n-core-$t" "réponse 1 : .*$ans" "réponse affichée ($(sed -n 's/.*réponse 1 : \(.\{0,60\}\).*/\1/p' "$n-core-$t.log"))"
+      if grep -q "BILAN.*$bil" "core-$n-$t.out"; then ok "$n-core-$t : Store Core : $(sed -n 's/^BILAN //p' "core-$n-$t.out")"
+      else ko "$n-core-$t : bilan Core attendu « $bil »" "core-$n-$t.out"; fi
+      want "$n-core-$t" "WELCOME 1, échecs 0" "une seule session TLS, aucun échec de transport (pas de réémission)"
+      if [ "$t" = coupure ]; then   # constat (pas un échec du banc) : la session reste ouverte mais le chat est bloqué
+        echo "  [$n-core-coupure] question 2 après la coupure → $(sed -n 's/.*réponse 2 : \(.\{0,70\}\).*/\1/p' "$n-core-$t.log")"
+      fi
+      if [ "$t" = multitour ]; then
+        grep -q "réponse 3 : " "$n-core-$t.log" && ok "$n-core-$t : trois tours successifs dans la même conversation Core" || ko "$n-core-$t : 3 réponses attendues" "$n-core-$t.log"
+      fi
+      if [ "$t" = patiente ]; then
+        ms=$(sed -n 's/.*réponse complète en \([0-9]*\) ms.*/\1/p' "$n-core-$t.log")
+        [ -n "$ms" ] && [ "$ms" -ge 6000 ] && ok "$n-core-$t : attente Core de $ms ms traversée (WAIT), interface fluide" || ko "$n-core-$t : durée d'attente « $ms »" "$n-core-$t.log"
+      fi
+    done
+  done
+fi
+{ [ "$ONLY" = chat ] || [ "$ONLY" = core ]; } && { [ -n "${KEEP_LOGS:-}" ] && cp "$W"/*.log "$KEEP_LOGS"/ 2>/dev/null; echo "RÉSUMÉ intégration réseau : réussis=$pass échoués=$fail (section chat seule)"; [ $fail -eq 0 ]; exit; }
 # faux travailleurs (indépendants de l'architecture du travailleur : interface ARMv5)
 P1=$(echo $PROFILS | cut -d' ' -f1)
 for m in mute die badtype short flood session unsolicited padding badframe stall; do
