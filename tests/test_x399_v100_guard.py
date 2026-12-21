@@ -18,8 +18,31 @@ def load(name, path):
 ecc = load("ecc", ROOT / "v100-ecc" / "eidolon-v100-ecc-check.py")
 GUARD = ROOT / "gpu-sleep-guard" / "eidolon-gpu-sleep-guard"
 
-V100_OK = "1, 00000000:0C:00.0, Tesla V100-SXM2-32GB, 22, 0, 0, 0, 0, 3, No\n"
-RTX = "0, 00000000:0A:00.0, NVIDIA GeForce RTX 3050 Ti Laptop GPU, 26, [N/A], [N/A], [N/A], [N/A], [N/A], [N/A]\n"
+def gpu_xml(vol_dbe=0, agg_dbe=80, ret_dbe=3, pending="No", ecc=True,
+            bus="00000000:0C:00.0", name="Tesla V100-SXM2-32GB"):
+    if not ecc:
+        return (f'<gpu id="{bus}"><product_name>{name}</product_name>'
+                '<ecc_errors><volatile><single_bit><total>N/A</total></single_bit>'
+                '<double_bit><total>N/A</total></double_bit></volatile></ecc_errors>'
+                '<retired_pages><double_bit_retirement><retired_count>N/A</retired_count>'
+                '</double_bit_retirement></retired_pages></gpu>')
+    return f"""<gpu id="{bus}"><product_name>{name}</product_name>
+ <ecc_errors><volatile><single_bit><total>0</total></single_bit>
+ <double_bit><device_memory>{vol_dbe}</device_memory><total>{vol_dbe}</total></double_bit></volatile>
+ <aggregate><single_bit><total>0</total></single_bit>
+ <double_bit><device_memory>{agg_dbe}</device_memory><total>{agg_dbe}</total></double_bit></aggregate></ecc_errors>
+ <retired_pages><multiple_single_bit_retirement><retired_count>0</retired_count></multiple_single_bit_retirement>
+ <double_bit_retirement><retired_count>{ret_dbe}</retired_count></double_bit_retirement>
+ <pending_blacklist>{pending}</pending_blacklist><pending_retirement>No</pending_retirement></retired_pages>
+ <temperature><gpu_temp>22 C</gpu_temp></temperature></gpu>"""
+
+
+def smi_xml(*gpus):
+    return "<?xml version=\"1.0\" ?><nvidia_smi_log>" + "".join(gpus) + "</nvidia_smi_log>\n"
+
+
+RTX = gpu_xml(ecc=False, bus="00000000:0A:00.0", name="NVIDIA GeForce RTX 3050 Ti Laptop GPU")
+V100_OK = gpu_xml()
 
 
 def fake_bin(d, name, body):
@@ -32,6 +55,8 @@ def fake_bin(d, name, body):
 class EccTests(unittest.TestCase):
     def run_check(self, d, output, *extra):
         smi = fake_bin(d, "smi", f"cat <<'EOF'\n{output}EOF\n")
+        if not output.startswith("<?xml"):
+            raise AssertionError("fixture XML attendue")
         return ecc.main(["--state", d, "--alerts", d + "/alerts.jsonl",
                          "--nvidia-smi", smi, *extra])
 
@@ -41,18 +66,19 @@ class EccTests(unittest.TestCase):
 
     def test_rtx_ignored_baseline_quiet(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(self.run_check(d, RTX + V100_OK), 0)
+            self.assertEqual(self.run_check(d, smi_xml(RTX, V100_OK)), 0)
             self.assertEqual(self.alerts(d), [])
             st = json.loads(pathlib.Path(d, "last.json").read_text())
             self.assertEqual(list(st["gpus"]), ["00000000:0C:00.0"])
 
     def test_new_dbe_page_is_critical_once(self):
         with tempfile.TemporaryDirectory() as d:
-            self.run_check(d, V100_OK)
-            worse = V100_OK.replace(", 3, No", ", 4, Yes")
+            self.run_check(d, smi_xml(V100_OK))
+            worse = smi_xml(gpu_xml(agg_dbe=81, ret_dbe=4, pending="Yes"))
             self.assertEqual(self.run_check(d, worse), 2)
             names = [a["event"] for a in self.alerts(d)]
             self.assertIn("gpu_pages_retired_dbe", names)
+            self.assertIn("gpu_ecc_dbe_aggregate_increase", names)
             self.assertIn("gpu_page_retirement_pending", names)
             n = len(names)
             self.assertEqual(self.run_check(d, worse), 0)  # pas de répétition
@@ -60,7 +86,7 @@ class EccTests(unittest.TestCase):
 
     def test_uncorrected_volatile(self):
         with tempfile.TemporaryDirectory() as d:
-            bad = "1, 00000000:0C:00.0, Tesla V100-SXM2-32GB, 40, 5, 27, 27, 0, 3, No\n"
+            bad = smi_xml(gpu_xml(vol_dbe=80))
             self.assertEqual(self.run_check(d, bad), 2)
             self.assertEqual(self.alerts(d)[0]["event"], "gpu_ecc_uncorrected")
 
@@ -71,6 +97,24 @@ class EccTests(unittest.TestCase):
                            "--nvidia-smi", smi])
             self.assertEqual(rc, 3)
             self.assertEqual(self.alerts(d)[0]["event"], "gpu_ecc_unreadable")
+
+
+    def test_existing_aggregate_is_baseline_not_alert(self):
+        # 80 DBE agrégées et 3 pages retirées le 21/12 : référence, pas d'alerte.
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.run_check(d, smi_xml(RTX, V100_OK)), 0)
+            st = json.loads(pathlib.Path(d, "last.json").read_text())
+            self.assertEqual(st["gpus"]["00000000:0C:00.0"]["aggregate_dbe"], 80)
+
+
+    def test_real_x399_capture(self):
+        # Capture réelle du 21/12/2026 18h58 (serial/uuid retirés).
+        xml = (pathlib.Path(__file__).parent / "fixtures" / "x399-nvidia-smi-20261221.xml").read_text()
+        gpus = ecc.parse_xml(xml)
+        self.assertEqual(list(gpus), ["00000000:0C:00.0"])  # RTX sans ECC ignorée
+        v = gpus["00000000:0C:00.0"]
+        self.assertEqual((v["aggregate_dbe"], v["retired_dbe"], v["volatile_dbe"], v["pending"]),
+                         (80, 3, 0, False))
 
 
 class GuardTests(unittest.TestCase):

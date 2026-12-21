@@ -3,7 +3,7 @@
 Auteur : Claude (Opus 5.5), 21/12/2026. Statut : **proposition, rien n'est
 installé.** L'installation et chaque test réel sur le X399 attendent l'accord
 de toytoy, avec relecture de GPT. Les tests faits jusqu'ici sont hors matériel
-(`tests/test_x399_v100_guard.py`, 13/13).
+(`tests/test_x399_v100_guard.py`, 15/15).
 
 ## Origine : incident du 21/12/2026 (journal persistant du X399, boot -1)
 
@@ -18,8 +18,16 @@ de toytoy, avec relecture de GPT. Les tests faits jusqu'ici sont hors matériel
 - Aucun service `nvidia-suspend`/`nvidia-resume`, aucune option
   `NVreg_PreserveVideoMemoryAllocations` : la VRAM n'était protégée par rien
   pendant S3.
-- Depuis le redémarrage : 0 erreur ECC, 3 pages DBE retirées et actives,
-  aucune en attente.
+- Depuis le redémarrage : 0 erreur ECC volatile, 80 DBE agrégées (compteur
+  à vie), 3 pages DBE retirées et actives, aucune en attente. **Les 3 pages
+  retirées sont toutes horodatées « Mon Dec 21 09:33:07 2026 »**, et aucune
+  page n'avait été retirée avant : comme toute DBE en mémoire provoque un
+  retrait de page, cela indique qu'aucune DBE n'avait eu lieu avant ce réveil
+  (inférence, le compteur agrégé n'est pas horodaté). Les 80 DBE sont donc
+  très probablement toutes du 21/12 à 09h33.
+- Rapporté par GPT/toytoy le 21/12 au soir : 5 cycles d'écriture et de
+  relecture de la VRAM de la V100 réussis, sans nouvelle erreur ECC (pas vu
+  par Claude).
 
 Ce qui n'est pas démontré : le mécanisme exact de la corruption (VRAM pas
 maintenue en S3, alimentation de l'adaptateur SXM2, ou carte vieillissante).
@@ -51,13 +59,17 @@ garantit pas l'absence d'erreurs ECC. Le garde reste utile avec elle, car il
 
 ## 2. Suivi ECC — `v100-ecc/`
 
-Le script lit, sans rien modifier, les erreurs ECC (corrigées et non corrigées)
-et les pages retirées (simple et double bit, en attente). Il compare au relevé
+Le script lit, sans rien modifier, `nvidia-smi -q -x` (XML) : erreurs ECC
+simple et double bit, volatiles et agrégées, et pages retirées (simple et
+double bit, en attente). La sortie CSV n'est **pas** utilisée : relevée par
+GPT le 21/12, `ecc.errors.uncorrected.aggregate.total` y valait 0 alors que
+`-q` donnait 80 DBE agrégées (à 18h58, le CSV seul donnait 80 : sortie
+incohérente selon la requête). Il compare au relevé
 précédent, stocké dans `/var/lib/eidolon-v100-ecc/last.json`.
 
 Il n'émet que les dégradations, dans `alerts.jsonl` de Darme (`source: v100-ecc`) :
-- **critique** : nouvelle erreur non corrigée, nouvelle page DBE retirée,
-  retrait en attente ;
+- **critique** : nouvelle erreur non corrigée (volatile), hausse du compteur
+  DBE agrégé, nouvelle page DBE retirée, retrait en attente ;
 - **avertissement** : nouvelle page SBE retirée, rafale d'au moins 100 erreurs
   corrigées, lecture impossible.
 
@@ -129,7 +141,7 @@ pas touchées : seuls `host-state.json` et des lignes ajoutées à
 Les tests sur la machine se font avec toytoy sur place, ce week-end.
 
 - **T0, hors matériel (fait)** : `python3 -m unittest tests/test_x399_v100_guard.py`,
-  13/13. `systemd-analyze verify` passe sur les 5 unités.
+  15/15, dont une capture réelle du X399. `systemd-analyze verify` passe sur les 5 unités.
 - **T1, sans veille** : `eidolon-gpu-sleep-guard pre` avec Ollama chargé →
   Ollama s'arrête, la V100 est libérée, code 0. Puis `post` → Ollama est
   relancé et le contrôle ECC lancé.
