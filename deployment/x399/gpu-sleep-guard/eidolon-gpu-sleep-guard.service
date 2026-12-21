@@ -1,0 +1,19 @@
+# Garde GPU autour de la veille (voir README.md du dossier).
+# Requis par les services de veille : si ExecStart échoue, la veille est
+# annulée (« dependency failed »). StopWhenUnneeded déclenche ExecStop
+# au réveil, une fois systemd-suspend.service terminé.
+[Unit]
+Description=Eidolon GPU sleep guard (libère les GPU avant la veille, contrôle ECC au réveil)
+Before=systemd-suspend.service systemd-hybrid-sleep.service systemd-hibernate.service systemd-suspend-then-hibernate.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/eidolon-gpu-sleep-guard pre
+ExecStop=/usr/local/sbin/eidolon-gpu-sleep-guard post
+TimeoutStartSec=90
+TimeoutStopSec=30
+
+[Install]
+RequiredBy=systemd-suspend.service systemd-hybrid-sleep.service systemd-hibernate.service systemd-suspend-then-hibernate.service

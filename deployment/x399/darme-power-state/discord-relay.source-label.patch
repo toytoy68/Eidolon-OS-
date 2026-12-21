@@ -1,0 +1,18 @@
+Optionnel : le relais Discord affiche la source de l'événement (Netgear,
+power, v100-ecc) au lieu de « Netgear » pour tout, et transmet aussi le
+retour à la normale d'un hôte (host_restored). Base : /opt/eidolon-darme/
+discord-relay.py déployé le 21/12/2026 (55 lignes). Appliquer avec
+`patch --dry-run -p0` d'abord.
+--- discord-relay.py
++++ discord-relay.py
+@@
+   severity=event.get("severity")
+-  recovered=(severity=="info" and event.get("event")=="link_up" and str(event.get("port")) in ("25","26"))
++  recovered=(severity=="info" and ((event.get("event")=="link_up" and str(event.get("port")) in ("25","26")) or event.get("event")=="host_restored"))
+   if severity not in ("critical","warning") and not recovered:continue
+-  msg="[DARME / Netgear] "+str(event.get("severity","")).upper()+" — "+str(event.get("event","unknown"))
++  source={"power":"Alimentation","v100-ecc":"GPU V100"}.get(event.get("source"),"Netgear")
++  msg="[DARME / "+source+"] "+str(event.get("severity","")).upper()+" — "+str(event.get("event","unknown"))
++  if isinstance(event.get("host"),str) and len(event["host"])<=40:msg+=" — "+event["host"]
++  if isinstance(event.get("gpu"),str) and len(event["gpu"])<=60:msg+=" — "+event["gpu"]
+   if event.get("port"):

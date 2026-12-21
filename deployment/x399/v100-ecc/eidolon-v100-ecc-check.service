@@ -1,0 +1,23 @@
+[Unit]
+Description=Eidolon V100 ECC and retired pages check (read-only)
+After=nvidia-persistenced.service
+
+[Service]
+Type=oneshot
+# Même compte que les autres collecteurs Darme : écrit dans alerts.jsonl.
+User=eidolon-darme-snmp
+Group=eidolon-darme-snmp
+StateDirectory=eidolon-v100-ecc
+ExecStart=/usr/bin/python3 -I /opt/eidolon-darme/eidolon-v100-ecc-check.py --event periodic
+# Code 1 = avertissement, 2 = critique : l'alerte est déjà émise, l'unité
+# ne doit pas apparaître « failed » pour autant. 3 = lecture impossible.
+SuccessExitStatus=1 2
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/eidolon-darme-snmp
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+TimeoutStartSec=60

@@ -1,0 +1,20 @@
+[Unit]
+Description=Eidolon Darme host power state (available / planned off / starting / abnormal)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=eidolon-darme-snmp
+Group=eidolon-darme-snmp
+ExecStart=/usr/bin/python3 -I /opt/eidolon-darme/darme_power_state.py check
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/eidolon-darme-snmp
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+TimeoutStartSec=30

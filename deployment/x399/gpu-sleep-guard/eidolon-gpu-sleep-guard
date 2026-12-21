@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# ==========================================================
+# Projet      : Eidolon-OS
+# Organisation: Eidolon Core Technologies (ECT)
+# Script      : eidolon-gpu-sleep-guard
+# Description : Libère les GPU avant la veille, refuse la veille sinon,
+#               relance les services et contrôle l'ECC au réveil
+# Standard    : Eidolon Presentation Standard v1
+# ==========================================================
+# Incident du 21/12/2026 : sortie de S3 avec llama-server (lancé par Ollama)
+# occupant la V100 -> 27 Xid 48 (ECC double bit), 3 pages retirées, puis
+# soft lockups jusqu'au redémarrage manuel. Ce garde est fail-closed : en cas
+# de doute (nvidia-smi absent ou en erreur, GPU non libéré), la veille est
+# refusée.
+#
+# Usage : eidolon-gpu-sleep-guard pre|post
+set -euo pipefail
+
+CONF=${EIDOLON_GPU_SLEEP_GUARD_CONF:-/etc/eidolon-gpu-sleep-guard.conf}
+RUN_DIR=${EIDOLON_GPU_SLEEP_GUARD_RUN:-/run/eidolon-gpu-sleep-guard}
+NVIDIA_SMI=${NVIDIA_SMI:-nvidia-smi}
+SYSTEMCTL=${SYSTEMCTL:-systemctl}
+
+# Valeurs par défaut, surchargeables dans $CONF (format shell KEY=valeur).
+GUARDED_SERVICES="ollama.service"
+RELEASE_TIMEOUT=30
+ECC_CHECK_UNIT="eidolon-v100-ecc-check.service"
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+log() { echo "[eidolon-gpu-sleep-guard] $*"; }
+
+gpu_apps() {
+  # Sort la liste « pid,nom » des processus de calcul sur tous les GPU.
+  # Code retour non nul si nvidia-smi échoue (traité comme GPU non sûr).
+  "$NVIDIA_SMI" --query-compute-apps=pid,process_name --format=csv,noheader
+}
+
+restart_stopped() {
+  local f="$RUN_DIR/stopped" svc
+  [ -s "$f" ] || return 0
+  while read -r svc; do
+    [ -n "$svc" ] || continue
+    if "$SYSTEMCTL" start --no-block "$svc"; then
+      log "relance demandée : $svc"
+    else
+      log "AVERTISSEMENT : relance impossible de $svc"
+    fi
+  done < "$f"
+  rm -f "$f"
+}
+
+pre() {
+  mkdir -p "$RUN_DIR"
+  : > "$RUN_DIR/stopped"
+  local svc
+  for svc in $GUARDED_SERVICES; do
+    if "$SYSTEMCTL" is-active --quiet "$svc"; then
+      log "arrêt avant veille : $svc"
+      echo "$svc" >> "$RUN_DIR/stopped"
+      "$SYSTEMCTL" stop "$svc"
+    fi
+  done
+
+  local deadline=$(( $(date +%s) + RELEASE_TIMEOUT )) apps
+  while :; do
+    if ! apps=$(gpu_apps 2>&1); then
+      log "REFUS DE VEILLE : nvidia-smi en erreur ($apps)"
+      restart_stopped
+      return 1
+    fi
+    if [ -z "$(printf '%s' "$apps" | tr -d '[:space:]')" ]; then
+      log "GPU libérés, veille autorisée"
+      return 0
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "REFUS DE VEILLE : GPU encore occupés après ${RELEASE_TIMEOUT}s :"
+      printf '%s\n' "$apps" | sed 's/^/  /'
+      restart_stopped
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+post() {
+  # Ne doit jamais échouer : on est au réveil, il faut rendre la main.
+  restart_stopped || true
+  if [ -n "$ECC_CHECK_UNIT" ]; then
+    "$SYSTEMCTL" start --no-block "$ECC_CHECK_UNIT" \
+      || log "AVERTISSEMENT : contrôle ECC non lancé"
+  fi
+  return 0
+}
+
+case "${1:-}" in
+  pre) pre ;;
+  post) post ;;
+  *) echo "usage: $0 pre|post" >&2; exit 2 ;;
+esac

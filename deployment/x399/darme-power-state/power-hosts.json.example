@@ -1,0 +1,6 @@
+{
+ "defaults": {"boot_grace_s": 600, "fail_threshold": 2, "supersede_s": 300, "timeout_s": 2.0},
+ "hosts": {
+  "truenas": {"address": "192.168.1.20", "port": 443}
+ }
+}

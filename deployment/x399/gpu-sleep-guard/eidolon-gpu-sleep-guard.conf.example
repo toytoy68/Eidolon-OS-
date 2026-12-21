@@ -1,0 +1,8 @@
+# /etc/eidolon-gpu-sleep-guard.conf — format shell KEY="valeur"
+# Services arrêtés avant la veille s'ils sont actifs, puis relancés au réveil.
+# Tout autre processus CUDA restant fait refuser la veille.
+GUARDED_SERVICES="ollama.service"
+# Délai maximal (s) pour que les GPU se libèrent après l'arrêt des services.
+RELEASE_TIMEOUT=30
+# Unité lancée au réveil (vide pour désactiver).
+ECC_CHECK_UNIT="eidolon-v100-ecc-check.service"
