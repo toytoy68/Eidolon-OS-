@@ -149,6 +149,24 @@ class BackupTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("backup_overlay_left", self.alerts())
 
+    def test_paused_or_unknown_state_refused(self):
+        for st in ("paused", "in shutdown", ""):
+            (self.d / "state" / "domstate").write_text(st + "\n")
+            r = self.run_script(BACKUP)
+            self.assertEqual(r.returncode, 6, (st, r.stdout + r.stderr))
+            self.assertNotIn("snapshot-create-as", (self.d / "calls").read_text())
+        self.assertIn("backup_vm_state_refused", self.alerts())
+
+    def test_shut_off_is_cold_backup_without_snapshot(self):
+        (self.d / "state" / "domstate").write_text("shut off\n")
+        r = self.run_script(BACKUP)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = (self.d / "calls").read_text()
+        self.assertNotIn("snapshot-create-as", calls)
+        self.assertIn("borg create", calls)
+        ok = json.loads((self.d / "statedir" / "last-success.json").read_text())
+        self.assertEqual(ok["consistency"], "cold")
+
     def test_dry_run_changes_nothing(self):
         r = self.run_script(BACKUP, "--dry-run")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -203,6 +221,147 @@ class FreshnessTests(unittest.TestCase):
         self.assertEqual(chk.main(args), 0)
         events = [json.loads(l)["event"] for l in (d / "a.jsonl").read_text().splitlines()]
         self.assertEqual(sorted(events[2:]), ["backup_ok", "restore_test_ok"])
+
+
+NAS_SYNC = ROOT / "pi" / "eidolon-backup-nas-sync"
+PRUNE = ROOT / "pi" / "eidolon-backup-prune"
+
+
+class PruneGuardTests(unittest.TestCase):
+    """Piège append-only : une archive disparue hors rotation bloque prune/compact."""
+
+    def setUp(self):
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        b = self.d / "bin"; b.mkdir()
+        (self.d / "archives").write_text("Memory-engine-1\nMemory-engine-2\nMemory-engine-3\n")
+        write_bin(b, "borg", f'''#!/usr/bin/env bash
+echo "borg $*" >> {self.d}/calls
+case "$1" in list) cat {self.d}/archives ;; esac
+''')
+        self.env = {**os.environ, "BORG": str(b / "borg"), "REPO": str(self.d),
+                    "STATE_DIR": str(self.d / "st"), "ALERTS": str(self.d / "alerts.jsonl")}
+
+    def run_prune(self):
+        return subprocess.run(["bash", str(PRUNE)], env=self.env, capture_output=True, text=True)
+
+    def test_first_run_records_reference_then_detects_deletion(self):
+        r = self.run_prune()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("borg compact", (self.d / "calls").read_text())
+        # Un client compromis « supprime » l'archive 2 :
+        (self.d / "archives").write_text("Memory-engine-1\nMemory-engine-3\nMemory-engine-4\n")
+        (self.d / "calls").write_text("")
+        r = self.run_prune()
+        self.assertEqual(r.returncode, 4)
+        calls = (self.d / "calls").read_text()
+        self.assertNotIn("borg prune", calls)
+        self.assertNotIn("borg compact", calls)
+        self.assertIn("repo_archives_missing", (self.d / "alerts.jsonl").read_text())
+
+    def test_new_archives_only_is_fine(self):
+        self.assertEqual(self.run_prune().returncode, 0)
+        with open(self.d / "archives", "a") as f:
+            f.write("Memory-engine-4\n")
+        self.assertEqual(self.run_prune().returncode, 0)
+
+
+class NasSyncTests(unittest.TestCase):
+    """Réveil, copie vérifiée et arrêt conditionnel du NAS (tout simulé)."""
+
+    def setUp(self):
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        b = self.d / "bin"; b.mkdir()
+        (self.d / "repo").mkdir(); (self.d / "repo" / "data").write_bytes(b"x" * 100)
+        (self.d / "nas").mkdir()
+        write_bin(b, "probe", f"#!/bin/sh\n[ -e {self.d}/nas_on ]\n")
+        write_bin(b, "wakeonlan", f"#!/bin/sh\necho wake >> {self.d}/calls\n[ -e {self.d}/wol_broken ] || touch {self.d}/nas_on\n")
+        write_bin(b, "borg", "#!/bin/sh\n[ \"$1\" = with-lock ] && { shift 2; exec \"$@\"; }\nexit 0\n")
+        # rsync simulé : copie réelle vers $FAKE/nas, passe à blanc = différences éventuelles
+        write_bin(b, "rsync", f'''#!/usr/bin/env bash
+echo "rsync $*" >> {self.d}/calls
+dry=no; for a in "$@"; do [ "$a" = --dry-run ] && dry=yes; done
+[ -e {self.d}/rsync_fails ] && exit 12
+if [ $dry = yes ]; then [ -e {self.d}/mismatch ] && echo ">f+++++++++ data"; exit 0; fi
+cp -a {self.d}/repo/. {self.d}/nas/
+''')
+        write_bin(b, "curl", f'''#!/usr/bin/env bash
+echo "curl $*" >> {self.d}/calls
+case "$*" in *get_jobs*) cat {self.d}/jobs 2>/dev/null || echo '[]';; *shutdown*) rm -f {self.d}/nas_on; echo '{{}}';; esac
+''')
+        conf = self.d / "nas.conf"
+        conf.write_text(f"REPO={self.d}/repo\nSTATE_DIR={self.d}/st\nALERTS={self.d}/alerts.jsonl\n"
+                        f"BOOT_TIMEOUT=3\nSETTLE_SECONDS=0\nNAS_AUTH_HEADER=/dev/null\nNAS_CA=/dev/null\n")
+        self.env = {**os.environ, "EIDOLON_NAS_SYNC_CONF": str(conf), "NAS_PROBE": str(b / "probe"),
+                    "BORG": str(b / "borg"), "RSYNC": str(b / "rsync"),
+                    "WAKE": str(b / "wakeonlan"), "CURL": str(b / "curl")}
+
+    def run_sync(self, *a):
+        return subprocess.run(["bash", str(NAS_SYNC), *a], env=self.env, capture_output=True, text=True)
+
+    def calls(self):
+        p = self.d / "calls"
+        return p.read_text() if p.exists() else ""
+
+    def alerts(self):
+        p = self.d / "alerts.jsonl"
+        return [json.loads(l)["event"] for l in p.read_text().splitlines()] if p.exists() else []
+
+    def test_wakes_copies_verifies_and_shuts_down(self):
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("wake", self.calls())
+        self.assertEqual((self.d / "nas" / "data").read_bytes(), b"x" * 100)
+        self.assertIn("shutdown", self.calls())
+        self.assertFalse((self.d / "nas_on").exists())
+        self.assertEqual(json.loads((self.d / "st" / "last-nas-copy.json").read_text())["woke_nas"], "yes")
+
+    def test_nas_already_on_is_left_on(self):
+        (self.d / "nas_on").touch()
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("wake", self.calls())
+        self.assertNotIn("shutdown", self.calls())
+        self.assertTrue((self.d / "nas_on").exists())
+
+    def test_running_jobs_prevent_shutdown(self):
+        (self.d / "jobs").write_text('[{"id": 1, "method": "pool.scrub"}]')
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("shutdown", self.calls())
+        self.assertIn("nas_left_on", self.alerts())
+
+    def test_verification_mismatch_keeps_nas_on(self):
+        (self.d / "mismatch").touch()
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("shutdown", self.calls())
+        self.assertIn("nas_copy_mismatch", self.alerts())
+
+    def test_rsync_failure_keeps_nas_on(self):
+        (self.d / "rsync_fails").touch()
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 3)
+        self.assertNotIn("shutdown", self.calls())
+        self.assertIn("nas_copy_failed", self.alerts())
+
+    def test_wol_timeout_alerts(self):
+        (self.d / "wol_broken").touch()
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("nas_wake_failed", self.alerts())
+
+    def test_missing_archives_block_copy_before_wake(self):
+        (self.d / "st").mkdir(exist_ok=True)
+        (self.d / "st" / "known-archives.txt").write_text("Memory-engine-1\nMemory-engine-2\n")
+        r = self.run_sync()
+        self.assertEqual(r.returncode, 4)
+        self.assertNotIn("wake", self.calls())
+        self.assertIn("repo_archives_missing", self.alerts())
+
+    def test_no_shutdown_flag(self):
+        r = self.run_sync("--no-shutdown")
+        self.assertEqual(r.returncode, 0)
+        self.assertNotIn("shutdown", self.calls())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+[Unit]
+Description=Eidolon second copy of the Memory-engine borg repo to TrueNAS (wake, verify, shut down if woken)
+RequiresMountsFor=/srv/eidolon-backup
+Wants=network-online.target
+After=network-online.target eidolon-backup-prune.service
+
+[Service]
+Type=oneshot
+User=eidolon-backup
+ExecStart=/usr/local/sbin/eidolon-backup-nas-sync
+StateDirectory=eidolon-backup
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3h

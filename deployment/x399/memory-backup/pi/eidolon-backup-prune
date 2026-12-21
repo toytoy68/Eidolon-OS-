@@ -12,13 +12,47 @@
 # donc ici, sur le Pi, avec un accès local au dépôt.
 # Usage : eidolon-backup-prune [--dry-run]
 set -euo pipefail
-REPO=${REPO:-/mnt/eidolon-ssd/eidolon-backup/memory-engine}
+REPO=${REPO:-/srv/eidolon-backup/memory-engine}
 export BORG_PASSCOMMAND=${BORG_PASSCOMMAND:-"cat /etc/eidolon-backup/passphrase"}
+# Le compte local (eidolon-backup) ouvre le dépôt sans --append-only : c'est
+# le seul à pouvoir supprimer. Ne jamais lancer ce script depuis le X399.
 DRY=()
 [ "${1:-}" = "--dry-run" ] && DRY=(--dry-run --list)
-# Contrôle des métadonnées (rapide, adapté au Pi 4 1 Go).
-borg check --repository-only "$REPO"
-borg prune "${DRY[@]}" --glob-archives 'Memory-engine-*' \
+STATE_DIR=${STATE_DIR:-/var/lib/eidolon-backup}
+ALERTS=${ALERTS:-/var/lib/eidolon-backup/alerts.jsonl}
+BORG=${BORG:-borg}
+KNOWN="$STATE_DIR/known-archives.txt"
+mkdir -p "$STATE_DIR"
+
+alert() {
+  local line
+  line=$(printf '{"timestamp":"%s","source":"backup","severity":"%s","event":"%s","target":"memory-engine-repo","reason":"%s"}' \
+    "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$1" "$2" "$(printf '%s' "$3" | tr -d '"\\' | head -c 200)")
+  echo "DARME_ALERT $line"; echo "$line" >> "$ALERTS" || true
+}
+
+# Piège du mode append-only (doc borg) : une suppression demandée par un
+# client compromis est consignée dans le journal du dépôt ; elle devient
+# définitive au premier prune/compact lancé ici. Garde : le client ne fait
+# qu'AJOUTER, donc toute archive connue qui a disparu depuis la dernière
+# rotation signale une suppression non autorisée → arrêt sans prune ni
+# compact, alerte, et restauration à faire d'après le fichier « transactions »
+# du dépôt (procédure borg « append-only mode »).
+"$BORG" check --repository-only "$REPO"
+current=$("$BORG" list --short "$REPO" | sort)
+if [ -s "$KNOWN" ]; then
+  missing=$(comm -23 "$KNOWN" <(printf '%s\n' "$current") | grep -c . || true)
+  if [ "$missing" -gt 0 ]; then
+    alert critical repo_archives_missing "$missing archive(s) disparue(s) hors rotation : prune et compact suspendus"
+    exit 4
+  fi
+fi
+
+"$BORG" prune "${DRY[@]}" --glob-archives 'Memory-engine-*' \
   --keep-daily 7 --keep-weekly 4 --keep-monthly 6 "$REPO"
-[ ${#DRY[@]} -eq 0 ] && borg compact "$REPO"
+if [ ${#DRY[@]} -eq 0 ]; then
+  "$BORG" compact "$REPO"
+  # Nouvelle référence : la liste après NOTRE rotation.
+  "$BORG" list --short "$REPO" | sort > "$KNOWN.tmp" && mv "$KNOWN.tmp" "$KNOWN"
+fi
 df -h "$REPO" | tail -1

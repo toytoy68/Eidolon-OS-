@@ -30,7 +30,7 @@ SHA256SUM=${SHA256SUM:-sha256sum}
 # Valeurs par défaut, surchargeables dans $CONF (format shell KEY=valeur).
 DOMAIN="Memory-engine"
 DISK_TARGET="vda"
-BORG_REPO="ssh://eidolon-backup@192.168.1.81/mnt/eidolon-ssd/eidolon-backup/memory-engine"   # chemin restreint côté Pi
+BORG_REPO="ssh://eidolon-backup@192.168.1.81/srv/eidolon-backup/memory-engine"   # chemin restreint côté Pi
 BORG_PASSCOMMAND="cat /etc/eidolon-memory-backup/passphrase"
 BORG_RSH="ssh -i /etc/eidolon-memory-backup/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-memory-backup/known_hosts -o ConnectTimeout=10"
 STATE_DIR=/var/lib/eidolon-memory-backup
@@ -59,10 +59,9 @@ alert() { # severity event reason
   { [ -w "$ALERTS" ] || [ -w "$(dirname "$ALERTS")" ]; } && echo "$line" >> "$ALERTS" || true
 }
 
-vm_running() { # pas de « | grep -q » : sous pipefail, SIGPIPE ferait croire la VM arrêtée
-  local st
-  st=$(LC_ALL=C "$VIRSH" domstate "$DOMAIN") || return 1
-  [ "$(printf '%s' "$st" | head -1 | tr -d '[:space:]')" = running ]
+vm_state() { # « running », « shut off »… ; vide si virsh échoue.
+  # Pas de « | grep -q » : sous pipefail, SIGPIPE fausserait le résultat.
+  LC_ALL=C "$VIRSH" domstate "$DOMAIN" 2>/dev/null | head -1 | sed 's/[[:space:]]*$//' || true
 }
 
 disk_source() { # source actuelle du disque $DISK_TARGET
@@ -98,9 +97,16 @@ trap on_exit EXIT
 
 main() {
   mkdir -p "$STATE_DIR"
-  if ! vm_running; then
-    log "VM $DOMAIN arrêtée : sauvegarde à froid de l'image"
-  fi
+  # Seuls deux états sont acceptés : en marche (instantané à chaud) ou
+  # proprement arrêtée (copie à froid). Pause, arrêt en cours, crash ou état
+  # illisible : refus, on ne suppose jamais que l'image est au repos.
+  STATE=$(vm_state)
+  case "$STATE" in
+    running) ;;
+    "shut off") log "VM $DOMAIN proprement arrêtée : sauvegarde à froid de l'image" ;;
+    *) alert critical backup_vm_state_refused "état de la VM « ${STATE:-illisible} » : ni en marche ni arrêtée, sauvegarde refusée"
+       return 6 ;;
+  esac
   BASE=$(disk_source)
   [ -n "$BASE" ] && [ -f "$BASE" ] || { log "disque $DISK_TARGET introuvable"; return 2; }
   case "$BASE" in *.backup-overlay-*) alert critical backup_overlay_left "un overlay de sauvegarde précédent est encore actif : $BASE"; return 2;; esac
@@ -116,7 +122,7 @@ main() {
   fi
 
   local consistency=cold
-  if vm_running; then
+  if [ "$STATE" = running ]; then
     OVERLAY="$(dirname "$BASE")/.backup-overlay-$TS.qcow2"
     local snapargs=(snapshot-create-as "$DOMAIN" "eidolon-backup-$TS" --disk-only --atomic --no-metadata
                     --diskspec "$DISK_TARGET,file=$OVERLAY")

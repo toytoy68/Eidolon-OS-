@@ -1,9 +1,9 @@
 # /etc/eidolon-memory-backup/backup.conf (0600 root) — format shell KEY="valeur"
 DOMAIN="Memory-engine"
 DISK_TARGET="vda"
-# Côté Pi, la clé est restreinte à /mnt/eidolon-ssd/eidolon-backup
+# Côté Pi, la clé est restreinte à /srv/eidolon-backup
 # (adapter au point de montage réel du SSD).
-BORG_REPO="ssh://eidolon-backup@192.168.1.81/mnt/eidolon-ssd/eidolon-backup/memory-engine"
+BORG_REPO="ssh://eidolon-backup@192.168.1.81/srv/eidolon-backup/memory-engine"
 BORG_PASSCOMMAND="cat /etc/eidolon-memory-backup/passphrase"
 BORG_RSH="ssh -i /etc/eidolon-memory-backup/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-memory-backup/known_hosts -o ConnectTimeout=10"
 STATE_DIR=/var/lib/eidolon-memory-backup

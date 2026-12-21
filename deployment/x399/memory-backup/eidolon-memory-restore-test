@@ -21,7 +21,7 @@ QEMU_IMG=${QEMU_IMG:-qemu-img}
 VIRT_XML_VALIDATE=${VIRT_XML_VALIDATE:-virt-xml-validate}
 
 DOMAIN="Memory-engine"
-BORG_REPO="ssh://eidolon-backup@192.168.1.81/mnt/eidolon-ssd/eidolon-backup/memory-engine"
+BORG_REPO="ssh://eidolon-backup@192.168.1.81/srv/eidolon-backup/memory-engine"
 BORG_PASSCOMMAND="cat /etc/eidolon-memory-backup/passphrase"
 BORG_RSH="ssh -i /etc/eidolon-memory-backup/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-memory-backup/known_hosts -o ConnectTimeout=10"
 STATE_DIR=/var/lib/eidolon-memory-backup

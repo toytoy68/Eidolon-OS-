@@ -1,6 +1,6 @@
 [Unit]
 Description=Eidolon borg repository rotation for Memory-engine (Pi, local)
-RequiresMountsFor=/mnt/eidolon-ssd
+RequiresMountsFor=/srv/eidolon-backup
 
 [Service]
 Type=oneshot

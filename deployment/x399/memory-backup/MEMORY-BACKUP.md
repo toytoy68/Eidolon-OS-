@@ -3,8 +3,8 @@
 Auteur : Claude (Opus 5.5), 21/12/2026. Statut : **proposition, rien n'est
 installé** ni sur le X399 ni sur le Pi. L'installation, la première
 sauvegarde et chaque test réel attendent l'accord de toytoy, avec relecture
-de GPT. Tests hors matériel : `tests/test_memory_backup.py`, 12/12
-(virsh et borg simulés). `shellcheck` et `systemd-analyze verify` passent.
+de GPT. Tests hors matériel : `tests/test_memory_backup.py`, 24/24
+(virsh, borg, rsync, WOL et API TrueNAS simulés). `shellcheck` et `systemd-analyze verify` passent.
 
 ## Pourquoi
 
@@ -13,9 +13,14 @@ Audit du 21/12 (lecture seule) : il n'existe qu'**une seule copie** de
 outil de sauvegarde. Les copies existantes sont anciennes : snapshot LVM de la
 VM 110 du 03/10, archives de migration du 02/11. Le NAS est souvent éteint.
 
-Le Pi 4 (1 Go de RAM, allumé en permanence) a un SSD SATA de 500 Go en USB 3.0.
+Le Pi 4 (1 Go de RAM, allumé en permanence) a un SSD SATA de 512 Go en USB 3.0.
 C'est la seule machine toujours allumée avec de la place : elle reçoit la
-sauvegarde. Le NAS pourra servir de seconde copie plus tard.
+**copie principale**. **Décision de toytoy (21/12) : seconde copie sur le
+NAS**, par un service autorisé à réveiller le NAS, copier, puis le couper.
+
+Relevé par GPT sur le Pi le 21/12, non revérifié par Claude : le SSD est le
+**système de fichiers racine** (`/`), 442 Gio libres, 526 Mio de RAM
+disponible, borg absent. Le dépôt va donc dans `/srv/eidolon-backup`.
 
 ## Principe
 
@@ -44,16 +49,32 @@ Garde-fous :
 - **Veille et arrêt** bloqués (`systemd-inhibit`) pendant l'opération. Le
   Power Manager du Pi doit respecter ce verrou : voir `systemd-inhibit --list`
   avant un arrêt programmé.
-- **VM arrêtée** : sauvegarde à froid de l'image, sans instantané.
+- **État de la VM** : seuls deux états sont acceptés. « running » donne un
+  instantané à chaud, « shut off » une copie à froid. En pause, en cours
+  d'arrêt, plantée ou état illisible : **refus** (code 6) et alerte. On ne
+  suppose jamais que l'image est au repos (correction demandée par GPT).
 
 ## Sécurité du dépôt
 
 - **Ajout seul** : la clé SSH du X399 ne peut lancer que
-  `borg serve --append-only --restrict-to-path /mnt/eidolon-ssd/eidolon-backup`,
+  `borg serve --append-only --restrict-to-path /srv/eidolon-backup`,
   et seulement depuis 192.168.1.51 (`pi/authorized_keys.example`). Un X399
   compromis peut ajouter des archives, pas effacer l'historique.
 - **Rotation sur le Pi seulement** (`pi/eidolon-backup-prune`, accès local) :
   7 quotidiennes, 4 hebdomadaires, 6 mensuelles, puis `borg compact`.
+- **Piège du mode append-only** (signalé par GPT, documenté par borg) : une
+  suppression demandée par un client compromis est consignée dans le journal
+  du dépôt et devient **définitive au premier prune ou compact** lancé
+  localement. Garde : le X399 ne fait qu'ajouter, donc la liste des archives
+  ne peut que grandir entre deux rotations. Avant tout prune, le script compare
+  la liste à la référence enregistrée après la rotation précédente. **Une seule
+  archive disparue → ni prune ni compact, alerte critique** (code 4), puis
+  examen du fichier `transactions` du dépôt et retour au dernier état sain
+  (procédure borg « append-only mode »). La copie NAS applique la même garde
+  avant même de réveiller le NAS, pour ne pas propager une suppression.
+- **borg 1.2 ou plus récent sur le Pi** : en 1.1, toute écriture compacte
+  automatiquement, ce qui annulerait la garde. `borg check` sans `--repair`
+  et `borg list` n'écrivent rien.
 - **Chiffrement** `repokey-blake2`. La phrase de passe est dans
   `/etc/eidolon-memory-backup/passphrase` (0600 root) sur le X399, et dans
   `/etc/eidolon-backup/passphrase` (0600) sur le Pi pour la rotation.
@@ -75,6 +96,29 @@ Garde-fous :
 | `backup.conf.example` | X399 `/etc/eidolon-memory-backup/backup.conf` | Paramètres |
 | `pi/eidolon-backup-prune` (+ unités) | Pi `/usr/local/sbin/` | Rotation et `borg check --repository-only`, le samedi vers 12h23 |
 | `pi/authorized_keys.example` | Pi `~eidolon-backup/.ssh/authorized_keys` | Clé restreinte |
+| `pi/eidolon-backup-nas-sync` (+ unités) | Pi `/usr/local/sbin/` | Seconde copie sur TrueNAS, le samedi vers 13h23, après la rotation |
+| `pi/truenas-account.md` | — | Compte de copie, clé API et snapshots à créer sur TrueNAS |
+
+## Seconde copie sur le NAS
+
+`pi/eidolon-backup-nas-sync`, chaque samedi après la rotation :
+1. **Garde** : archives disparues → arrêt avant tout réveil.
+2. Si le NAS est éteint, **réveil par WOL** (MAC 1a:4b:24:b6:98:2a, relevée par
+   GPT le 21/12). On attend qu'il réponde sur 443 (10 min au plus), puis
+   60 s pour le montage des pools. S'il était déjà allumé, **il le restera**.
+3. **Copie** `rsync -a --delete` du dépôt sous `borg with-lock`, ce qui évite de
+   copier pendant une sauvegarde. Ensuite, **seconde passe par empreintes à
+   blanc** : elle doit trouver 0 différence.
+4. **Arrêt du NAS seulement si** ce service l'a réveillé, si la copie est
+   vérifiée, et si aucune tâche TrueNAS ne tourne (scrub, réplication, mise à
+   jour…), via l'API (`core/get_jobs`, puis `system/shutdown`). Dans tous les
+   autres cas, le NAS reste allumé et une alerte dit pourquoi.
+
+Côté TrueNAS, voir `pi/truenas-account.md` : compte limité par rrsync au seul
+dataset, clé API dédiée, certificat épinglé, et **snapshots TrueNAS
+périodiques du dataset**. Ils sont la seconde ligne de défense si une
+suppression atteignait malgré tout le miroir. La forme exacte de l'API
+dépend de la version de TrueNAS : à vérifier avant la mise en service.
 
 Les alertes vont dans `/var/lib/eidolon-darme-snmp/alerts.jsonl` avec
 `source: backup`. Avec le patch du relais Discord proposé sur
@@ -84,7 +128,7 @@ correct ; sans lui, elles s'affichent sous « Netgear ».
 ## Installation proposée (sur accord de toytoy)
 
 **À vérifier d'abord sur le Pi** (personne de nous deux n'a pu le lire) :
-point de montage réel du SSD (`/mnt/eidolon-ssd` est une hypothèse), système
+point de montage réel du SSD (`/srv/eidolon-backup` est une hypothèse), système
 de fichiers, place libre, version de borg disponible (`apt-cache policy
 borgbackup`). borg 1.4 côté X399 et 1.2 côté Pi sont compatibles (même série
 1.x). Le Pi 4 1 Go suffit pour `borg serve` sur un dépôt de cette taille.
@@ -92,11 +136,11 @@ borgbackup`). borg 1.4 côté X399 et 1.2 côté Pi sont compatibles (même sér
 Sur le Pi :
 ```sh
 sudo apt install borgbackup
-sudo useradd --system --home /mnt/eidolon-ssd/eidolon-backup --shell /bin/sh eidolon-backup
-sudo install -d -o eidolon-backup -g eidolon-backup -m 0700 /mnt/eidolon-ssd/eidolon-backup /mnt/eidolon-ssd/eidolon-backup/.ssh
+sudo useradd --system --home /srv/eidolon-backup --shell /bin/sh eidolon-backup
+sudo install -d -o eidolon-backup -g eidolon-backup -m 0700 /srv/eidolon-backup /srv/eidolon-backup/.ssh
 # authorized_keys : une ligne d'après pi/authorized_keys.example (clé publique du X399)
-sudo -u eidolon-backup borg init --encryption=repokey-blake2 /mnt/eidolon-ssd/eidolon-backup/memory-engine
-sudo -u eidolon-backup borg key export /mnt/eidolon-ssd/eidolon-backup/memory-engine /tmp/memory-engine.key   # à mettre hors ligne, puis supprimer
+sudo -u eidolon-backup borg init --encryption=repokey-blake2 /srv/eidolon-backup/memory-engine
+sudo -u eidolon-backup borg key export /srv/eidolon-backup/memory-engine /tmp/memory-engine.key   # à mettre hors ligne, puis supprimer
 ```
 Le shell est `/bin/sh` et non `nologin` : sshd exécute la commande forcée via
 le shell de l'utilisateur, et `nologin` la bloquerait. La ligne

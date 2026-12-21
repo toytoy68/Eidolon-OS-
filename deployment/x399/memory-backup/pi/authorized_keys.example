@@ -1,4 +1,4 @@
 # ~eidolon-backup/.ssh/authorized_keys sur le Pi — UNE ligne, clé publique du X399
 # (/etc/eidolon-memory-backup/id_ed25519.pub). Restreint à borg en ajout seul,
 # dans le seul dossier du dépôt ; ni shell, ni redirection, ni agent.
-command="borg serve --append-only --restrict-to-path /mnt/eidolon-ssd/eidolon-backup",restrict,from="192.168.1.51" ssh-ed25519 AAAA...cle-publique-du-X399... eidolon-memory-backup@eidolon-os
+command="borg serve --append-only --restrict-to-path /srv/eidolon-backup",restrict,from="192.168.1.51" ssh-ed25519 AAAA...cle-publique-du-X399... eidolon-memory-backup@eidolon-os

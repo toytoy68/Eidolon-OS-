@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# ==========================================================
+# Projet      : Eidolon-OS
+# Organisation: Eidolon Core Technologies (ECT)
+# Script      : eidolon-backup-nas-sync (côté Pi)
+# Description : Seconde copie du dépôt borg Memory-engine sur TrueNAS :
+#               réveil du NAS si besoin, copie vérifiée, puis arrêt du NAS
+#               seulement si c'est ce service qui l'a réveillé
+# Standard    : Eidolon Presentation Standard v1
+# ==========================================================
+# Décision de toytoy (21/12/2026) : copie principale sur le SSD du Pi,
+# seconde copie sur le NAS ; un service est autorisé à réveiller le NAS,
+# faire la sauvegarde, puis le couper.
+#
+# Garde-fous :
+#  - le NAS n'est arrêté QUE si ce script l'a réveillé (il était éteint avant) ;
+#  - jamais d'arrêt si une tâche TrueNAS tourne (scrub, réplication, mise à
+#    jour…) ou si la vérification de la copie échoue : on laisse le NAS allumé
+#    et on alerte ;
+#  - la copie se fait sous le verrou du dépôt (borg with-lock) : pas de copie
+#    pendant qu'une sauvegarde du X399 écrit ;
+#  - côté NAS, le compte n'accède qu'à un dossier, via rrsync.
+#
+# Usage : eidolon-backup-nas-sync [--no-shutdown]
+set -euo pipefail
+
+CONF=${EIDOLON_NAS_SYNC_CONF:-/etc/eidolon-backup/nas-sync.conf}
+BORG=${BORG:-borg}
+RSYNC=${RSYNC:-rsync}
+WAKE=${WAKE:-wakeonlan}
+CURL=${CURL:-curl}
+
+REPO=/srv/eidolon-backup/memory-engine
+NAS_IP=192.168.1.20
+NAS_MAC=1a:4b:24:b6:98:2a          # relevé par GPT le 21/12 (WOL de 15h45)
+NAS_PROBE_PORT=443
+NAS_DEST="eidolon-backup-copy@192.168.1.20:memory-engine/"   # chemin restreint par rrsync
+SSH_OPTS="-i /etc/eidolon-backup/nas_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-backup/nas_known_hosts -o ConnectTimeout=10"
+NAS_API="https://192.168.1.20/api/v2.0"
+# Fichier 0600 contenant une ligne « Authorization: Bearer <clé> » (clé API
+# dédiée) : passé à curl par -H @fichier, la clé n'apparaît pas dans ps.
+NAS_AUTH_HEADER=/etc/eidolon-backup/truenas-auth-header
+NAS_CA=/etc/eidolon-backup/truenas-ca.pem                  # certificat du NAS épinglé
+BOOT_TIMEOUT=600
+SETTLE_SECONDS=60
+STATE_DIR=/var/lib/eidolon-backup
+ALERTS=/var/lib/eidolon-backup/alerts.jsonl
+export BORG_PASSCOMMAND=${BORG_PASSCOMMAND:-"cat /etc/eidolon-backup/passphrase"}
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+
+SHUTDOWN=yes
+[ "${1:-}" = "--no-shutdown" ] && SHUTDOWN=no
+
+log() { echo "[eidolon-backup-nas-sync] $*"; }
+alert() { # severity event reason
+  local line
+  line=$(printf '{"timestamp":"%s","source":"backup","severity":"%s","event":"%s","target":"truenas","reason":"%s"}' \
+    "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$1" "$2" "$(printf '%s' "$3" | tr -d '"\\' | head -c 200)")
+  echo "DARME_ALERT $line"
+  mkdir -p "$(dirname "$ALERTS")" && echo "$line" >> "$ALERTS" || true
+}
+
+NAS_PROBE=${NAS_PROBE:-}   # commande de sonde de remplacement (tests)
+nas_up() {
+  if [ -n "$NAS_PROBE" ]; then $NAS_PROBE; return; fi
+  timeout 3 bash -c "</dev/tcp/$NAS_IP/$NAS_PROBE_PORT" 2>/dev/null
+}
+
+api() { # METHOD PATH [DATA]
+  "$CURL" -fsS --max-time 20 --cacert "$NAS_CA" -X "$1" \
+    -H @"$NAS_AUTH_HEADER" -H "Content-Type: application/json" \
+    ${3:+--data "$3"} "$NAS_API$2"
+}
+
+mkdir -p "$STATE_DIR"
+
+# Même garde que la rotation : si des archives connues ont disparu, le dépôt a
+# pu subir une suppression non autorisée ; la copier avec --delete la
+# propagerait au NAS. On s'arrête avant même de réveiller le NAS.
+KNOWN="$STATE_DIR/known-archives.txt"
+if [ -s "$KNOWN" ]; then
+  missing=$(comm -23 "$KNOWN" <("$BORG" list --short "$REPO" | sort) | grep -c . || true)
+  if [ "$missing" -gt 0 ]; then
+    alert critical repo_archives_missing "$missing archive(s) disparue(s) : copie NAS suspendue"
+    exit 4
+  fi
+fi
+
+WOKE=no
+if nas_up; then
+  log "NAS déjà allumé : il restera allumé après la copie"
+else
+  log "NAS éteint : réveil ($NAS_MAC)"
+  "$WAKE" "$NAS_MAC" >/dev/null
+  WOKE=yes
+  deadline=$(( $(date +%s) + BOOT_TIMEOUT ))
+  until nas_up; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      alert critical nas_wake_failed "NAS injoignable ${BOOT_TIMEOUT}s après le WOL"
+      exit 2
+    fi
+    sleep 10
+  done
+  log "NAS joignable, attente de ${SETTLE_SECONDS}s (montage des pools)"
+  sleep "$SETTLE_SECONDS"
+fi
+
+# Copie sous le verrou du dépôt, puis seconde passe à blanc par empreintes :
+# elle ne doit plus rien trouver à transférer.
+copy_ok=no
+if "$BORG" with-lock "$REPO" "$RSYNC" -a --delete --partial -e "ssh $SSH_OPTS" "$REPO/" "$NAS_DEST"; then
+  if verify=$("$BORG" with-lock "$REPO" "$RSYNC" -a --delete --checksum --dry-run --itemize-changes \
+              -e "ssh $SSH_OPTS" "$REPO/" "$NAS_DEST"); then
+    changes=$(printf '%s' "$verify" | grep -c . || true)
+  else
+    changes=verification-impossible
+  fi
+  if [ "$changes" = 0 ]; then
+    copy_ok=yes
+    printf '{"last_nas_copy":"%s","woke_nas":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$WOKE" \
+      > "$STATE_DIR/last-nas-copy.json"
+    log "copie NAS vérifiée (seconde passe par empreintes : 0 différence)"
+  else
+    alert critical nas_copy_mismatch "$changes différences après copie"
+  fi
+else
+  alert critical nas_copy_failed "rsync vers le NAS en échec"
+fi
+
+if [ "$WOKE" = no ] || [ "$SHUTDOWN" = no ]; then
+  [ "$copy_ok" = yes ] || exit 3
+  exit 0
+fi
+if [ "$copy_ok" != yes ]; then
+  alert warning nas_left_on "copie non vérifiée : NAS laissé allumé pour diagnostic"
+  exit 3
+fi
+
+# Arrêt uniquement si aucune tâche TrueNAS ne tourne.
+running=$(api GET '/core/get_jobs?state=RUNNING' | python3 -c 'import sys,json; print(len(json.load(sys.stdin)))' 2>/dev/null || echo error)
+if [ "$running" != 0 ]; then
+  alert warning nas_left_on "tâches TrueNAS en cours ($running) : NAS laissé allumé"
+  exit 0
+fi
+log "aucune tâche en cours : arrêt propre du NAS"
+if api POST /system/shutdown '{"reason":"Eidolon backup copy done"}' >/dev/null; then
+  log "arrêt du NAS demandé"
+else
+  alert warning nas_shutdown_failed "demande d'arrêt refusée : NAS laissé allumé"
+fi
