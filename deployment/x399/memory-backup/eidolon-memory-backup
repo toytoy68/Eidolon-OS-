@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# ==========================================================
+# Projet      : Eidolon-OS
+# Organisation: Eidolon Core Technologies (ECT)
+# Script      : eidolon-memory-backup
+# Description : Sauvegarde à chaud de la VM Memory-engine vers le SSD du Pi
+#               (borg, dépôt append-only), cohérente grâce au gel des
+#               systèmes de fichiers invités
+# Standard    : Eidolon Presentation Standard v1
+# ==========================================================
+# Principe (libvirt « external disk-only snapshot ») :
+#   1. instantané externe --quiesce : l'agent invité gèle les FS, la VM écrit
+#      désormais dans un fichier overlay, l'image de base est figée et cohérente ;
+#   2. empreinte SHA-256 + envoi de l'image de base, du XML et du manifeste
+#      vers borg (seuls les blocs modifiés transitent) ;
+#   3. blockcommit --active --pivot : l'overlay est refusionné, la VM revient
+#      sur son image d'origine ; l'overlay n'est supprimé qu'après vérification.
+# Toute anomalie émet une alerte Darme (source "backup"). Si la refusion
+# échoue, l'overlay est CONSERVÉ (il contient les écritures récentes) et une
+# alerte critique demande une intervention : ne jamais le supprimer à la main.
+#
+# Usage : eidolon-memory-backup [--dry-run]
+set -euo pipefail
+
+CONF=${EIDOLON_MEMORY_BACKUP_CONF:-/etc/eidolon-memory-backup/backup.conf}
+VIRSH=${VIRSH:-virsh}
+BORG=${BORG:-borg}
+SHA256SUM=${SHA256SUM:-sha256sum}
+
+# Valeurs par défaut, surchargeables dans $CONF (format shell KEY=valeur).
+DOMAIN="Memory-engine"
+DISK_TARGET="vda"
+BORG_REPO="ssh://eidolon-backup@192.168.1.81/mnt/eidolon-ssd/eidolon-backup/memory-engine"   # chemin restreint côté Pi
+BORG_PASSCOMMAND="cat /etc/eidolon-memory-backup/passphrase"
+BORG_RSH="ssh -i /etc/eidolon-memory-backup/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-memory-backup/known_hosts -o ConnectTimeout=10"
+STATE_DIR=/var/lib/eidolon-memory-backup
+ALERTS=/var/lib/eidolon-darme-snmp/alerts.jsonl
+ALLOW_CRASH_CONSISTENT=no   # yes = si le gel échoue, sauvegarder quand même (étiqueté)
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+export BORG_REPO BORG_PASSCOMMAND BORG_RSH
+
+DRY_RUN=no
+[ "${1:-}" = "--dry-run" ] && DRY_RUN=yes
+
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+STAGE="$STATE_DIR/stage-$TS"
+OVERLAY=""
+BASE=""
+SNAPPED=no
+
+log() { echo "[eidolon-memory-backup] $*"; }
+
+alert() { # severity event reason
+  local line
+  line=$(printf '{"timestamp":"%s","source":"backup","severity":"%s","event":"%s","target":"%s","reason":"%s"}' \
+    "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$1" "$2" "$DOMAIN" "$(printf '%s' "$3" | tr -d '"\\' | head -c 200)")
+  echo "DARME_ALERT $line"
+  { [ -w "$ALERTS" ] || [ -w "$(dirname "$ALERTS")" ]; } && echo "$line" >> "$ALERTS" || true
+}
+
+vm_running() { # pas de « | grep -q » : sous pipefail, SIGPIPE ferait croire la VM arrêtée
+  local st
+  st=$(LC_ALL=C "$VIRSH" domstate "$DOMAIN") || return 1
+  [ "$(printf '%s' "$st" | head -1 | tr -d '[:space:]')" = running ]
+}
+
+disk_source() { # source actuelle du disque $DISK_TARGET
+  LC_ALL=C "$VIRSH" domblklist "$DOMAIN" --details | awk -v t="$DISK_TARGET" '$3==t {print $4}'
+}
+
+commit_back() {
+  [ "$SNAPPED" = yes ] || return 0
+  log "refusion de l'overlay ($OVERLAY) dans $BASE"
+  if ! "$VIRSH" blockcommit "$DOMAIN" "$DISK_TARGET" --active --pivot --wait; then
+    alert critical backup_commit_failed "blockcommit échoué : la VM écrit toujours dans $OVERLAY, NE PAS le supprimer"
+    return 1
+  fi
+  if [ "$(disk_source)" != "$BASE" ]; then
+    alert critical backup_commit_failed "après blockcommit, $DISK_TARGET ne pointe pas sur $BASE"
+    return 1
+  fi
+  SNAPPED=no
+  rm -f -- "$OVERLAY"
+  log "VM revenue sur son image d'origine, overlay supprimé"
+}
+
+on_exit() {
+  local rc=$?
+  if [ "$SNAPPED" = yes ]; then commit_back || rc=3; fi
+  rm -rf -- "$STAGE"
+  if [ "$rc" -ne 0 ] && [ "$DRY_RUN" = no ]; then
+    alert critical backup_failed "code $rc, voir journalctl -u eidolon-memory-backup"
+  fi
+  exit "$rc"
+}
+trap on_exit EXIT
+
+main() {
+  mkdir -p "$STATE_DIR"
+  if ! vm_running; then
+    log "VM $DOMAIN arrêtée : sauvegarde à froid de l'image"
+  fi
+  BASE=$(disk_source)
+  [ -n "$BASE" ] && [ -f "$BASE" ] || { log "disque $DISK_TARGET introuvable"; return 2; }
+  case "$BASE" in *.backup-overlay-*) alert critical backup_overlay_left "un overlay de sauvegarde précédent est encore actif : $BASE"; return 2;; esac
+
+  "$BORG" info >/dev/null || { log "dépôt borg injoignable"; return 4; }
+
+  mkdir -p "$STAGE"
+  "$VIRSH" dumpxml --inactive "$DOMAIN" > "$STAGE/$DOMAIN.xml"
+
+  if [ "$DRY_RUN" = yes ]; then
+    log "dry-run : dépôt joignable, disque $BASE, XML exporté ; aucun instantané, aucun envoi"
+    return 0
+  fi
+
+  local consistency=cold
+  if vm_running; then
+    OVERLAY="$(dirname "$BASE")/.backup-overlay-$TS.qcow2"
+    local snapargs=(snapshot-create-as "$DOMAIN" "eidolon-backup-$TS" --disk-only --atomic --no-metadata
+                    --diskspec "$DISK_TARGET,file=$OVERLAY")
+    # Les autres disques (cdrom seed) ne sont pas instantanés.
+    local other
+    for other in $(LC_ALL=C "$VIRSH" domblklist "$DOMAIN" --details | awk -v t="$DISK_TARGET" 'NR>2 && $3!="" && $3!=t {print $3}'); do
+      snapargs+=(--diskspec "$other,snapshot=no")
+    done
+    if "$VIRSH" "${snapargs[@]}" --quiesce; then
+      consistency=quiesced
+    elif [ "$ALLOW_CRASH_CONSISTENT" = yes ] && "$VIRSH" "${snapargs[@]}"; then
+      consistency=crash-consistent
+      alert warning backup_not_quiesced "gel invité impossible, sauvegarde cohérente seulement au sens « coupure de courant »"
+    else
+      log "instantané impossible (gel invité refusé ?) : abandon sans toucher à la VM"
+      return 5
+    fi
+    SNAPPED=yes
+    log "instantané $consistency, la VM écrit dans $OVERLAY"
+  fi
+
+  local sum size
+  sum=$("$SHA256SUM" "$BASE" | awk '{print $1}')
+  size=$(stat -c %s "$BASE")
+  printf '{"domain":"%s","timestamp":"%s","image":"%s","size":%s,"sha256":"%s","consistency":"%s"}\n' \
+    "$DOMAIN" "$TS" "$(basename "$BASE")" "$size" "$sum" "$consistency" > "$STAGE/manifest.json"
+  cp "$STAGE/manifest.json" "$STATE_DIR/last-manifest.json.tmp"
+
+  # borg retire le « / » initial : l'archive contient le chemin complet de
+  # l'image, le XML et manifest.json (sous var/lib/eidolon-memory-backup/stage-*).
+  "$BORG" create --stats --compression zstd,3 \
+    "::$DOMAIN-$TS" \
+    "$BASE" "$STAGE/$DOMAIN.xml" "$STAGE/manifest.json"
+
+  commit_back
+
+  mv "$STATE_DIR/last-manifest.json.tmp" "$STATE_DIR/last-manifest.json"
+  printf '{"last_success":"%s","archive":"%s-%s","sha256":"%s","consistency":"%s"}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$DOMAIN" "$TS" "$sum" "$consistency" > "$STATE_DIR/last-success.json"
+  log "sauvegarde OK : $DOMAIN-$TS ($consistency)"
+}
+
+main

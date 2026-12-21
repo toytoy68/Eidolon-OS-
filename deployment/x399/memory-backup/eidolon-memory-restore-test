@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# ==========================================================
+# Projet      : Eidolon-OS
+# Organisation: Eidolon Core Technologies (ECT)
+# Script      : eidolon-memory-restore-test
+# Description : Restaure la dernière archive borg dans un dossier jetable et
+#               prouve qu'elle est exploitable (empreinte, qemu-img check, XML)
+# Standard    : Eidolon Presentation Standard v1
+# ==========================================================
+# Ne touche ni à la VM en service ni à son image : tout se passe dans
+# $SCRATCH, supprimé à la fin. Un démarrage réel de la copie restaurée (VM
+# jetable sans réseau) reste un test manuel décrit dans MEMORY-BACKUP.md.
+#
+# Usage : eidolon-memory-restore-test [ARCHIVE]   (défaut : la plus récente)
+set -euo pipefail
+
+CONF=${EIDOLON_MEMORY_BACKUP_CONF:-/etc/eidolon-memory-backup/backup.conf}
+BORG=${BORG:-borg}
+SHA256SUM=${SHA256SUM:-sha256sum}
+QEMU_IMG=${QEMU_IMG:-qemu-img}
+VIRT_XML_VALIDATE=${VIRT_XML_VALIDATE:-virt-xml-validate}
+
+DOMAIN="Memory-engine"
+BORG_REPO="ssh://eidolon-backup@192.168.1.81/mnt/eidolon-ssd/eidolon-backup/memory-engine"
+BORG_PASSCOMMAND="cat /etc/eidolon-memory-backup/passphrase"
+BORG_RSH="ssh -i /etc/eidolon-memory-backup/id_ed25519 -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/eidolon-memory-backup/known_hosts -o ConnectTimeout=10"
+STATE_DIR=/var/lib/eidolon-memory-backup
+SCRATCH_ROOT=/srv/eidolon/work/restore-test
+ALERTS=/var/lib/eidolon-darme-snmp/alerts.jsonl
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+export BORG_REPO BORG_PASSCOMMAND BORG_RSH
+
+log() { echo "[eidolon-memory-restore-test] $*"; }
+alert() {
+  local line
+  line=$(printf '{"timestamp":"%s","source":"backup","severity":"%s","event":"%s","target":"%s","reason":"%s"}' \
+    "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$1" "$2" "$DOMAIN" "$(printf '%s' "$3" | tr -d '"\\' | head -c 200)")
+  echo "DARME_ALERT $line"
+  { [ -w "$ALERTS" ] || [ -w "$(dirname "$ALERTS")" ]; } && echo "$line" >> "$ALERTS" || true
+}
+
+SCRATCH=""
+fail() { alert critical restore_test_failed "$1"; exit 1; }
+cleanup() { [ -n "$SCRATCH" ] && rm -rf -- "$SCRATCH"; }
+trap cleanup EXIT
+
+ARCHIVE=${1:-$("$BORG" list --short --last 1 --glob-archives "$DOMAIN-*" ::)}
+[ -n "$ARCHIVE" ] || fail "aucune archive $DOMAIN-* dans le dépôt"
+
+mkdir -p "$SCRATCH_ROOT"
+SCRATCH=$(mktemp -d "$SCRATCH_ROOT/run-XXXXXX")
+# Place libre suffisante : taille de l'image + 10 %.
+need=$("$BORG" info --json "::$ARCHIVE" | python3 -c 'import sys,json; print(int(json.load(sys.stdin)["archives"][0]["stats"]["original_size"]*1.1))')
+free=$(df --output=avail -B1 "$SCRATCH_ROOT" | tail -1)
+[ "$free" -gt "$need" ] || fail "place insuffisante dans $SCRATCH_ROOT ($free < $need octets)"
+
+log "restauration de $ARCHIVE dans $SCRATCH"
+(cd "$SCRATCH" && "$BORG" extract "::$ARCHIVE")
+
+manifest=$(find "$SCRATCH" -name manifest.json -print -quit)
+xml=$(find "$SCRATCH" -name "$DOMAIN.xml" -print -quit)
+[ -n "$manifest" ] || fail "manifest.json absent de $ARCHIVE"
+[ -n "$xml" ] || fail "$DOMAIN.xml absent de $ARCHIVE"
+read -r image want <<<"$(python3 -c 'import sys,json; m=json.load(open(sys.argv[1])); print(m["image"], m["sha256"])' "$manifest")"
+img=$(find "$SCRATCH" -name "$image" -type f -print -quit)
+[ -n "$img" ] || fail "image $image absente de $ARCHIVE"
+
+got=$("$SHA256SUM" "$img" | awk '{print $1}')
+[ "$got" = "$want" ] || fail "empreinte différente : $got au lieu de $want"
+"$QEMU_IMG" check -q "$img" || fail "qemu-img check signale des erreurs sur l'image restaurée"
+"$VIRT_XML_VALIDATE" "$xml" domain >/dev/null || fail "XML de la VM invalide"
+
+printf '{"last_restore_test":"%s","archive":"%s","sha256":"%s","result":"ok"}\n' \
+  "$(date -u +%Y-%m-%dT%H:%M:%S+00:00)" "$ARCHIVE" "$got" > "$STATE_DIR/last-restore-test.json"
+log "restauration OK : $ARCHIVE (empreinte, qemu-img check, XML)"

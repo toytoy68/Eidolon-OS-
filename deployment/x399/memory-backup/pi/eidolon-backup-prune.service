@@ -1,0 +1,10 @@
+[Unit]
+Description=Eidolon borg repository rotation for Memory-engine (Pi, local)
+RequiresMountsFor=/mnt/eidolon-ssd
+
+[Service]
+Type=oneshot
+User=eidolon-backup
+ExecStart=/usr/local/sbin/eidolon-backup-prune
+Nice=15
+IOSchedulingClass=idle

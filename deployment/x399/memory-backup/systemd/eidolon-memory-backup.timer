@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly Eidolon Memory-engine backup (catches up at boot if the X399 was off)
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+RandomizedDelaySec=15min
+# Le X399 est souvent éteint la nuit : rattrapage au démarrage suivant.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Eidolon Memory-engine weekly restore test (scratch dir, no change to the live VM)
+Wants=network-online.target
+After=network-online.target eidolon-memory-backup.service
+
+[Service]
+Type=oneshot
+# Bloque veille et arrêt tant que l'opération tourne (un instantané
+# interrompu laisserait la VM sur son overlay).
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=eidolon-memory-backup --why="Test de restauration Memory-engine" /usr/local/sbin/eidolon-memory-restore-test
+StateDirectory=eidolon-memory-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

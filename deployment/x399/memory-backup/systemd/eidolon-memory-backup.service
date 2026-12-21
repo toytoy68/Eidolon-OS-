@@ -1,0 +1,17 @@
+[Unit]
+Description=Eidolon Memory-engine backup to the Pi SSD (borg, quiesced external snapshot)
+Wants=network-online.target
+After=network-online.target libvirtd.service
+
+[Service]
+Type=oneshot
+# root : virsh snapshot/blockcommit sur le domaine système.
+# Bloque veille et arrêt tant que l'opération tourne (un instantané
+# interrompu laisserait la VM sur son overlay).
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=eidolon-memory-backup --why="Sauvegarde Memory-engine en cours" /usr/local/sbin/eidolon-memory-backup
+StateDirectory=eidolon-memory-backup
+# Lisible par le contrôle de fraîcheur (eidolon-darme-snmp) : aucun secret ici.
+StateDirectoryMode=0755
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h

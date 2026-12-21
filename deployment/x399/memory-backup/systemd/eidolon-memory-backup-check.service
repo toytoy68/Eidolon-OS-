@@ -1,0 +1,18 @@
+[Unit]
+Description=Eidolon Memory-engine backup freshness check (Darme alert)
+
+[Service]
+Type=oneshot
+User=eidolon-darme-snmp
+Group=eidolon-darme-snmp
+ExecStart=/usr/bin/python3 -I /opt/eidolon-darme/eidolon-memory-backup-check.py --state /var/lib/eidolon-memory-backup
+# 1 = en retard : l'alerte est déjà émise.
+SuccessExitStatus=1
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/eidolon-darme-snmp
+ReadOnlyPaths=/var/lib/eidolon-memory-backup
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

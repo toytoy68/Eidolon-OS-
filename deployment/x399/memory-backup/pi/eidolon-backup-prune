@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# ==========================================================
+# Projet      : Eidolon-OS
+# Organisation: Eidolon Core Technologies (ECT)
+# Script      : eidolon-backup-prune (côté Pi)
+# Description : Rotation et vérification du dépôt borg Memory-engine,
+#               en local sur le Pi (le X399 n'a qu'un accès append-only)
+# Standard    : Eidolon Presentation Standard v1
+# ==========================================================
+# Le X399 ne peut qu'AJOUTER des archives (borg serve --append-only) : une
+# compromission du X399 ne peut pas effacer l'historique. La rotation se fait
+# donc ici, sur le Pi, avec un accès local au dépôt.
+# Usage : eidolon-backup-prune [--dry-run]
+set -euo pipefail
+REPO=${REPO:-/mnt/eidolon-ssd/eidolon-backup/memory-engine}
+export BORG_PASSCOMMAND=${BORG_PASSCOMMAND:-"cat /etc/eidolon-backup/passphrase"}
+DRY=()
+[ "${1:-}" = "--dry-run" ] && DRY=(--dry-run --list)
+# Contrôle des métadonnées (rapide, adapté au Pi 4 1 Go).
+borg check --repository-only "$REPO"
+borg prune "${DRY[@]}" --glob-archives 'Memory-engine-*' \
+  --keep-daily 7 --keep-weekly 4 --keep-monthly 6 "$REPO"
+[ ${#DRY[@]} -eq 0 ] && borg compact "$REPO"
+df -h "$REPO" | tail -1

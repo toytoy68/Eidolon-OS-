@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly Eidolon Memory-engine backup freshness check
+
+[Timer]
+OnBootSec=30min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
