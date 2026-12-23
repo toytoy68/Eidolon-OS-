@@ -28,3 +28,10 @@ build/test-sat-net: tests/test_sat_net.c net/sat_net.c net/sat_net.h ui/panel.c 
 net-test: build/test-sat-net
 	./build/test-sat-net
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_edl1.py' -v
+
+# Real Core API contract, synthetic runtime and temp store only.
+# CORE_SRC must point at eidolon-core/src of the reviewed Core checkout.
+.PHONY: core-test
+core-test: build/native-demo
+	test -n "$(CORE_SRC)"
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(CORE_SRC)" python3 -m unittest discover -s tests -p 'core_contract_integration.py' -v

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """EDL1 lab ONLY. TLS 1.3 mutual authentication, explicit certificate allowlist.
-No production APIs, audio, actuator commands, or client enrollment endpoints.
+Optional isolated Core conversation bridge; no production deployment, audio,
+actuator commands, or client enrollment endpoints.
 """
 import argparse
 import datetime as dt
@@ -10,9 +11,11 @@ import ipaddress
 import socket
 import ssl
 import struct
+import subprocess
 import threading
 import time
 from visual_codec import chart, image_frames, lab_image, lab_detail
+from core_bridge import CoreConversation, load_config
 from zoneinfo import ZoneInfo
 
 HELLO, WELCOME, SNAP_GET, SNAPSHOT, CLOCK_GET, CLOCK, PING, PONG, VOICE_BEGIN, VOICE_END, VOICE_ACK = range(1, 12)
@@ -75,7 +78,7 @@ def chunk_text(data,limit=47):
     return data[:n],data[n:]
 
 class Session:
-    def __init__(self,timezone,clock=time.monotonic,chat_enabled=False,visual_enabled=False):
+    def __init__(self,timezone,clock=time.monotonic,chat_enabled=False,visual_enabled=False,core=None):
         self.zone=timezone
         self.clock=clock
         self.seq=0
@@ -90,8 +93,13 @@ class Session:
         self.chat_reply=b""
         self.chat_visual=False
         self.chat_wait=False
+        self.core=core
+        self.core_pending=False
+        self.close_after_reply=False
 
     def handle(self,kind,seq,body):
+        if self.close_after_reply:
+            raise ProtocolError("retired Core session")
         now=self.clock()
         if self.voice_deadline is not None and now>=self.voice_deadline:
             raise ProtocolError("voice expired: close session")
@@ -100,10 +108,13 @@ class Session:
         if seq!=self.seq+1 or seq>MAX_SEQ:
             raise ProtocolError("sequence")
         if not self.caps:
-            allowed=[DISPLAY,DISPLAY|VOICE]
+            allowed=[DISPLAY] if self.core else [DISPLAY,DISPLAY|VOICE]
             if self.chat_enabled:
-                allowed.extend((DISPLAY|CHAT,DISPLAY|VOICE|CHAT))
-                if self.visual_enabled:allowed.extend((DISPLAY|CHAT|VISUAL,DISPLAY|VOICE|CHAT|VISUAL))
+                allowed.append(DISPLAY|CHAT)
+                if self.visual_enabled:allowed.append(DISPLAY|CHAT|VISUAL)
+                if not self.core:
+                    allowed.append(DISPLAY|VOICE|CHAT)
+                    if self.visual_enabled:allowed.append(DISPLAY|VOICE|CHAT|VISUAL)
             if kind!=HELLO or len(body)!=1 or body[0] not in allowed:
                 raise ProtocolError("hello")
             self.caps=body[0];self.seq=seq
@@ -156,6 +167,12 @@ class Session:
             prompt=chat_text(bytes(self.chat_prompt))
             if not prompt.strip(" \n"):
                 raise ProtocolError("blank prompt")
+            if self.core:
+                self.chat_prompt.clear()
+                self.chat_stage=2
+                self.chat_reply=self.core.start(prompt,now)
+                self.core_pending=not self.chat_reply
+                return frame(CHAT_ACK,seq)
             # LAB ONLY. No LLM, commands, house data, persistent chat or logs.
             self.chat_visual=any(word in prompt.casefold() for word in ("graphique","énergie","energie","solaire"))
             answer=("Mode laboratoire : voici un exemple de réponse progressive. "
@@ -182,6 +199,12 @@ class Session:
             self.chat_wait=True
             return frame(CHAT_ACK,seq)
         if kind==CHAT_POLL and not body and self.chat_stage==2:
+            if self.core_pending:
+                result=self.core.poll(now)
+                if result is None:
+                    return frame(CHAT_CHUNK,seq,b"\0")
+                self.chat_reply=result
+                self.core_pending=False
             if self.chat_wait:
                 self.chat_wait=False
                 return frame(CHAT_CHUNK,seq,b"\0")
@@ -196,6 +219,9 @@ class Session:
                 return frame(CHAT_CHUNK,seq,struct.pack("!BBII",3,1,1440,350))
             self.chat_stage=0
             self.chat_deadline=None
+            # Deliver all text and the ordinary DONE first. The transport
+            # supervisor reconnects on EOF; nothing is replayed.
+            self.close_after_reply=bool(self.core and self.core.retire)
             return frame(CHAT_CHUNK,seq,b"\2")
         raise ProtocolError("chat state or payload")
 
@@ -203,14 +229,32 @@ def allow_fingerprint(cert,allowed):
     got=hashlib.sha256(cert).digest()
     return any(hmac.compare_digest(got,value) for value in allowed)
 
-def serve_client(raw,ctx,allowed,zone,chat_enabled=False,visual_enabled=False):
+def serve_client(raw,ctx,allowed,zone,chat_enabled=False,visual_enabled=False,core_devices=None,active=None,lock=None):
+    core=None
+    claimed=None
     try:
         raw.settimeout(3)
         with ctx.wrap_socket(raw,server_side=True) as conn:
             cert=conn.getpeercert(binary_form=True)
             if not cert or not allow_fingerprint(cert,allowed):
                 return
-            s=Session(zone,chat_enabled=chat_enabled,visual_enabled=visual_enabled)
+            if core_devices is not None:
+                fp=hashlib.sha256(cert).hexdigest()
+                principal=core_devices.get(fp)
+                if principal is None:
+                    return
+                with lock:
+                    if fp not in active:
+                        active.add(fp)
+                        claimed=fp
+                if claimed is None:
+                    # Drain at most one bounded record, without dispatching
+                    # it, before closing a duplicate authenticated session.
+                    receive(conn,time.monotonic()+1)
+                    return
+                core=CoreConversation(principal)
+            s=Session(zone,chat_enabled=chat_enabled or core is not None,
+                      visual_enabled=visual_enabled or core is not None,core=core)
             while True:
                 deadline=time.monotonic()+IDLE_SECONDS
                 if s.voice_deadline is not None:
@@ -224,10 +268,25 @@ def serve_client(raw,ctx,allowed,zone,chat_enabled=False,visual_enabled=False):
                     return
                 conn.settimeout(remaining)
                 conn.sendall(response)
+                if s.close_after_reply:
+                    return
     except (OSError,ValueError,EOFError):
         return
     finally:
-        raw.close()
+        released=False
+        try:
+            if core:
+                core.close()
+            released=True
+        except (OSError,subprocess.SubprocessError):
+            # Do not admit a new job under this identity if a child could
+            # not be killed/reaped; operator restart required.
+            print("EDL1 Core job cleanup failed; device quarantined",flush=True)
+        finally:
+            raw.close()
+            if claimed is not None and released:
+                with lock:
+                    active.discard(claimed)
 
 def fingerprint(value):
     if len(value)!=64 or any(c not in "0123456789abcdefABCDEF" for c in value):
@@ -243,9 +302,20 @@ def main():
     p.add_argument("--allow-client-sha256",type=fingerprint,action="append",required=True)
     p.add_argument("--visual-lab",action="store_true",help="enable synthetic images/charts with --chat-lab")
     p.add_argument("--chat-lab",action="store_true",help="enable synthetic chat only")
+    p.add_argument("--core-chat-lab",metavar="PRIVATE_CONFIG",help="opt-in Core conversation over loopback tunnel; mutually exclusive with synthetic chat")
     p.add_argument("--timezone",default="Europe/Paris")
     a=p.parse_args()
     if a.visual_lab and not a.chat_lab:p.error("--visual-lab requires --chat-lab")
+    if a.core_chat_lab and (a.chat_lab or a.visual_lab or a.isolated_lab or a.bind!="127.0.0.1"):
+        p.error("Core lab is loopback-only, separate from synthetic chat")
+    core_devices=None
+    if a.core_chat_lab:
+        try:
+            core_devices=load_config(a.core_chat_lab)
+        except (OSError,ValueError,TypeError):
+            p.error("invalid private Core lab configuration")
+        if set(core_devices)!=set(x.hex() for x in a.allow_client_sha256) or len(a.allow_client_sha256)!=len(core_devices):
+            p.error("certificate allowlist must exactly match Core device mappings")
     address=ipaddress.IPv4Address(a.bind)
     if not address.is_loopback and (not a.isolated_lab or not address.is_private or address.is_unspecified or address.is_multicast or address.is_link_local):
         p.error("loopback default; an explicit isolated private IPv4 lab address is required")
@@ -258,9 +328,10 @@ def main():
     ctx.load_cert_chain(a.cert,a.key);ctx.load_verify_locations(cafile=a.ca)
     ctx.num_tickets=0
     slots=threading.BoundedSemaphore(MAX_CLIENTS)
+    active=set();lock=threading.Lock()
     def worker(raw):
         try:
-            serve_client(raw,ctx,a.allow_client_sha256,zone,a.chat_lab,a.visual_lab)
+            serve_client(raw,ctx,a.allow_client_sha256,zone,a.chat_lab,a.visual_lab,core_devices,active,lock)
         finally:
             slots.release()
     with socket.socket() as listener:

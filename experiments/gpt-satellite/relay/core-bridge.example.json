@@ -1,0 +1,14 @@
+{
+  "port": 18767,
+  "core_port": 8767,
+  "store_id": "REPLACE_WITH_ISOLATED_CORE_STORE_ID",
+  "devices": [
+    {
+      "cert_sha256": "REPLACE_WITH_TABLET_CERT_SHA256",
+      "client_id": "panel-lab-a",
+      "actor": "panel-lab",
+      "profile_id": "panel-lab",
+      "token_file": "/REPLACE_WITH_PRIVATE_DIRECTORY/panel-lab-a.token"
+    }
+  ]
+}
