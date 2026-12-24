@@ -53,13 +53,14 @@ FORBIDDEN = [  # symbole exact ou préfixe suivi de « _ »
 ]
 ALLOWED_EXCEPT = ("ATAGS", "ATAGS_PROC", "MODULES_USE_ELF_REL", "BLK_DEV_INITRD", "MDIO", "NET_VENDOR")
 REQUIRED_Y = ["BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "PROC_FS", "SYSFS", "FB", "INPUT_EVDEV", "IKCONFIG", "KERNEL_GZIP"]
-LINE = re.compile(r'^CONFIG_([A-Z0-9_]+)=(y|m|-?[0-9]+|0x[0-9a-fA-F]+|"(?:[^"\\]|\\.)*")$')
-UNSET = re.compile(r"^# CONFIG_([A-Z0-9_]+) is not set$")
+LINE = re.compile(r'^CONFIG_([A-Za-z0-9_]+)=(y|m|-?[0-9]+|0x[0-9a-fA-F]+|"(?:[^"\\]|\\.)*")$')
+UNSET = re.compile(r"^# CONFIG_([A-Za-z0-9_]+) is not set$")
 CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeur)
     "ro": None, "rdinit": r"/init", "console": r"(tty[01]|ttyS[0-3],115200n8)", "quiet": None,
     "loglevel": r"[0-7]", "panic": r"0", "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
     "sat.invert_x": None, "sat.invert_y": None, "sat.pressure_min": r"([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])",
-    "sat.demo_data": None,
+    "sat.demo_data": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
+    "sat.fb": r"fb([0-9]|1[0-5])",
 }
 MULTI = {"console": 2}   # clés répétables (nombre maximal)
 BOOTLOADER_ALLOWED = {}  # VIDE tant que /proc/cmdline effective n'est pas inventoriée sur l'exemplaire
@@ -256,6 +257,10 @@ def main():
     cfg_raw = read(a.config)
     on, bad, _ = parse_config(cfg_raw)
     for s, v in sorted(on.items()):
+        # SCSI_MOD : symbole d'aide sans code (« default y if SCSI=n », noyaux 3.x) ;
+        # toléré UNIQUEMENT si SCSI lui-même est désactivé
+        if s == "SCSI_MOD" and on.get("SCSI") not in ("y", "m"):
+            continue
         if v in ("y", "m") and forbidden(s):
             bad.append("CONFIG_%s=%s interdit" % (s, v))
     for s in REQUIRED_Y:

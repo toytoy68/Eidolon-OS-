@@ -40,6 +40,9 @@ done
 for s in BLOCK=y I2C_CHARDEV=y SPI_SPIDEV=y EEPROM_AT24=y; do add "CONFIG_$s"; t 1 "GPT : CONFIG_$s refusé" --config "$W/c" --cmdline "$C"; done
 { printf '%s\n' "$base" | grep -v '^# CONFIG_MMC'; printf 'CONFIG_MMC=y\nCONFIG_MMC=n\n'; } >"$W/c"; t 1 "GPT : doublon CONFIG_MMC=y puis =n" --config "$W/c" --cmdline "$C"
 add "# CONFIG_FOO is not set\n# CONFIG_FOO is not set"; t 1 "doublon d'un symbole désactivé" --config "$W/c" --cmdline "$C"
+add "CONFIG_SCSI_MOD=y"; t 0 "SCSI_MOD (symbole d'aide) toléré si SCSI désactivé" --config "$W/c" --cmdline "$C"
+add "CONFIG_SCSI_MOD=y\nCONFIG_SCSI=y"; t 1 "SCSI_MOD refusé si SCSI actif" --config "$W/c" --cmdline "$C"
+add "CONFIG_CPU_32v7=y\n# CONFIG_IPC_CMC22x_OLD_RFS is not set"; t 0 "symboles à minuscules (noyaux 3.0 Samsung) canoniques" --config "$W/c" --cmdline "$C"
 add "CONFIG_FOO=n"; t 1 "« =n » non canonique" --config "$W/c" --cmdline "$C"
 add "CONFIG_FOO = y"; t 1 "ligne non canonique (espaces)" --config "$W/c" --cmdline "$C"
 add "garbage"; t 1 "ligne parasite" --config "$W/c" --cmdline "$C"

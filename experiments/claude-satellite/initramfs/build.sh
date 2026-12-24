@@ -23,6 +23,8 @@ for v in "" -lab; do D=""; [ -n "$v" ] && D="-DSAT_LAB"
   $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo$v-$P"
 done
 $CC $CF -Wno-unused-parameter "$X/probe/sat-probe.c" -o "$OUT/sat-probe-$P"
+# choix du tactile (profils GT-N5110 : stylet et touches exclus) — test sur la cible émulée
+$CC $CF -I"$X/hal" "$HERE/test_touch.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/test-touch-$P"
 GATE="python3 $X/neon-gate/isa_gate.py --profile $PROF"
 if [ $P = armv5te ]; then
   H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
@@ -79,5 +81,6 @@ embedded() {
 mkdir -p "$R" && $M --extract "$OUT/initramfs-$P.cpio.gz" "$R.e" $SHAS >/dev/null && rm -rf "$R" && mv "$R.e" "$R"
 [ "$F" = embarque ] && cp "$OUT/sat-init-lab-$P" "$R/init"
 guard embarque embedded
+guard tactile qemu-arm -cpu "$CPU" "$OUT/test-touch-$P"
 guard supervision sh "$HERE/test_supervision.sh" "$P" "$OUT"
 echo "CONSTRUCTION OK ($P)"
