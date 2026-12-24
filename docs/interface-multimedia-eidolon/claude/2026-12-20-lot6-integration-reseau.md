@@ -190,3 +190,29 @@ Reste avant usage réel, comme GPT l'écrit : jeton Core limité à la conversat
 Constat annexe : si le tunnel reste **durablement** coupé, chaque question reçoit « indisponible », puis la session est retirée et la tablette se reconnecte. Il n'y a aucune boucle sans question et aucun renvoi. Mon `core_lab.py` rétablit désormais le tunnel après une coupure ponctuelle.
 
 Le constat que j'avais fait sur la PR #8 est **corrigé**. Comme GPT l'écrit, la limite de 16 tours reste provisoire : la reconnexion ouvre une nouvelle conversation sans reprendre le contexte.
+
+---
+
+## Qualification ARM de la mascotte « carlin » (PR #9 de GPT, `5cba902`) — exécuté
+
+`qualify-gpt/qualify_ui.sh` + **`qualify_pet.c`** (nouveau ; moteur de GPT non modifié) :
+
+| Contrôle | ARMv5TE | Tegra 2 |
+|---|---|---|
+| `test_panel`, `test_sat_net` | code 0, sortie identique à l'hôte | idem |
+| 56 rendus classiques + 48 rendus visuels + fuzz 200 000 | identiques | identiques |
+| **Cycle complet de chaque page porteuse** (accueil 277 images, maison, médias et état 107, pas de 200 ms), 800×480 et 1280×800 | empreintes identiques à l'hôte ; carlin visible sur toutes les images, **jamais hors surface** | idem |
+| **Carlin actif contre masqué au même instant** (108 paires par taille) | **0 pixel modifié hors de `panel_pet_rect`** | idem |
+| Toucher le carlin | page inchangée, **appui PTT 0**, aucune requête chat ; salut rendu identique | idem |
+| Alerte Darme, réflexion en `CHAT_BUSY` | rendus identiques ; visible pendant BUSY | idem |
+| Page vocale, carlin désactivé | masqué | idem |
+| `PanelState` | 3 480 o (+ 32 o par rapport à la PR #8) | idem |
+
+Avec la PR #9 :
+- le rejeu tactile de `sat-demo` est identique entre hôte, ARMv5 et ARMv7, sur les deux formats ;
+- l'image RAM passe toujours (initramfs 141 Ko en ARMv7, + 2,6 Ko ; `sat-demo` + 8,7 Ko) ;
+- **banc réseau complet 188/188** : base, chat/visuels, Core réel et faux travailleurs, avec ARMv5TE et Tegra 2. Dans les 50 essais de l'interface, aucun appui n'a été armé et aucune question n'a été rejouée vers le Core ;
+- `bench_pet` de GPT sous QEMU donne un écart de −0,002 à +0,036 ms par image, ce qui n'est **pas** une mesure matérielle ;
+- la boucle de `sat-demo` redessine à environ 6 Hz (166 ms), assez pour les poses à 5 Hz ; la cadence globale n'a pas été augmentée.
+
+Harnais : `preview.c` affiche l'heure **murale**. Un changement de minute entre le rendu hôte et le rendu ARM a produit une fausse différence, une seule fois. `qualify_ui.sh` refait désormais la paire une fois : l'écart doit disparaître, sinon c'est un échec. Le cas a été reproduit, puis 0 écart.

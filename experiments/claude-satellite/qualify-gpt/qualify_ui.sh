@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Requalification ARM du moteur graphique et du cœur EDL1 de GPT (Claude, 20/12/2026).
 # Visuels (PR #7) : qualify_visual.c si le moteur expose panel_visual_attach.
 # Usage : qualify_ui.sh SYSROOTS GPT_DIR     (GPT_DIR = experiments/gpt-satellite d'une extraction)
@@ -34,13 +34,27 @@ for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,ne
     if [ $h = 0 ] && [ $a = 0 ] && cmp -s "$W/$t-h" "$W/$t-a"; then echo "  $t : code 0, sortie identique à l'hôte ($(tail -1 "$W/$t-a"))"
     else echo "  $t : ÉCHEC (codes $h/$a)"; diff "$W/$t-h" "$W/$t-a" | head; fail=1; fi
   done
-  k=0; d=0
+  k=0; d=0; rr=0
   for sz in "800 480" "1280 800"; do for p in 0 1 2 3 4 5 6; do for sm in 0 1; do for pr in 0 1; do
     a="$sz $p 1 1 1440 350 68 0 1000 $pr 0 -1 $sm"; k=$((k+1))
     set +e; "$W/prev-host" $a >"$W/h.ppm" 2>/dev/null; rh=$?; qemu-arm -cpu "$cpu" "$W/prev-$n" $a >"$W/a.ppm" 2>/dev/null; ra=$?; set -e
-    if [ $rh != 0 ] || [ $ra != 0 ] || ! cmp -s "$W/h.ppm" "$W/a.ppm"; then d=$((d+1)); echo "  rendu différent : $a (codes $rh/$ra)"; fi
+    if [ $rh != 0 ] || [ $ra != 0 ] || ! cmp -s "$W/h.ppm" "$W/a.ppm"; then
+      # preview.c affiche l'heure MURALE (time(NULL)) : un changement de minute entre les deux
+      # rendus donne un faux écart ; on refait la paire UNE fois, l'écart doit alors disparaître
+      set +e; "$W/prev-host" $a >"$W/h.ppm" 2>/dev/null; rh=$?; qemu-arm -cpu "$cpu" "$W/prev-$n" $a >"$W/a.ppm" 2>/dev/null; ra=$?; set -e
+      if [ $rh != 0 ] || [ $ra != 0 ] || ! cmp -s "$W/h.ppm" "$W/a.ppm"; then d=$((d+1)); echo "  rendu différent : $a (codes $rh/$ra)"
+      else rr=$((rr+1)); fi
+    fi
   done; done; done; done
-  echo "  rendus : $k comparés, $d différents"; [ $d = 0 ] || fail=1
+  echo "  rendus : $k comparés, $d différents${rr:+ ($rr refait(s) après changement de minute)}"; [ $d = 0 ] || fail=1
+  if grep -q panel_pet_rect "$G/ui/panel.h"; then   # mascotte (PR #9) : cycles complets, masque, salut, PTT
+    [ -x "$W/qp-host" ] || { gcc $FL -I"$G/ui" "$HERE/qualify_pet.c" "$G/ui/panel.c" -o "$W/qp-host"; "$W/qp-host" >"$W/qp-h"; }
+    "$S/$n/bin/musl-cc" $FL -I"$G/ui" "$HERE/qualify_pet.c" "$G/ui/panel.c" -o "$W/qp-$n"
+    set +e; qemu-arm -cpu "$cpu" "$W/qp-$n" >"$W/qp-a"; a=$?; set -e
+    if [ $a = 0 ] && diff <(grep -v '^PanelState' "$W/qp-h") <(grep -v '^PanelState' "$W/qp-a") >/dev/null; then
+      echo "  carlin : $(grep -c fnv= "$W/qp-a") séries de rendus identiques à l'hôte, masque et PTT OK, $(grep PanelState "$W/qp-a")"
+    else echo "  carlin : ÉCHEC (code $a)"; diff "$W/qp-h" "$W/qp-a" | head; fail=1; fi
+  fi
   if grep -q panel_visual_attach "$G/ui/panel.h"; then   # visuels (PR #7) : rendus + fuzz des entrées raster
     [ -x "$W/qv-host" ] || { gcc $FL -I"$G/ui" "$HERE/qualify_visual.c" "$G/ui/panel.c" -o "$W/qv-host"; "$W/qv-host" >"$W/qv-h"; }
     "$S/$n/bin/musl-cc" $FL -I"$G/ui" "$HERE/qualify_visual.c" "$G/ui/panel.c" -o "$W/qv-$n"
