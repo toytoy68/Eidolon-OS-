@@ -136,3 +136,21 @@ Après un résultat non confirmé ou le 16e tour confirmé, le relais livre le
 texte et DONE, puis ferme la connexion. La supervision réseau se reconnecte ;
 la prochaine question volontaire ouvre une nouvelle conversation. Aucun rejeu
 automatique. Ce plafond de laboratoire ne remplace pas un quota par appareil.
+
+## Mascotte carlin (24/12/2026)
+
+Sur l'accueil Salon, un carlin pixel art original se promène dans la bande
+libre au-dessus de la navigation. Dans les autres pages autorisées, il se
+promène dans le haut de l'écran. Dans **Personnaliser**, basculer « Carlin »
+pour chaque pièce, indépendamment des quatre widgets. Salon actif par défaut ;
+Cuisine, Chambre et Bureau désactivés tant qu'on ne les active pas.
+
+Il marche à 5 Hz, s'assoit, dort, salue quand on le touche, réagit brièvement
+au nombre d'alertes Darme qui augmente, et réfléchit dans l'en-tête pendant
+l'attente d'une réponse. Il n'est jamais présent sur le clavier, la page
+vocale, les visuels plein écran ni les réglages (hors bouton de préférence).
+Aucun son, accès réseau ou actionneur. Préférences en RAM comme les widgets.
+
+Aperçu : [animation](previews/carlin-anime.gif) · [poses](previews/carlin-poses.png) ·
+[personnalisation](previews/carlin-personnalisation.png).
+Voir [la note technique](../../docs/interface-multimedia-eidolon/gpt/2026-12-24-carlin.md).

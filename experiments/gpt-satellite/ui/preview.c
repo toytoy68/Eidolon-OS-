@@ -9,18 +9,19 @@ static int number(const char*s,int lo,int hi,int*out){
     char *tail;errno=0;long n=strtol(s,&tail,10);if(errno||!*s||*tail||n<lo||n>hi)return -1;*out=(int)n;return 0;
 }
 int main(int argc,char**argv){
-    if(argc<11||argc>15){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT [ROOM [MASK [SAMPLE]]]]\n",argv[0]);return 2;}
+    if(argc<11||argc>16){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT [ROOM [MASK [SAMPLE [PET]]]]]\n",argv[0]);return 2;}
     int w,h,p,online,has,solar,house,batt,alerts,age;
     if(number(argv[1],800,1280,&w)||number(argv[2],480,800,&h)||number(argv[3],0,6,&p)||
        number(argv[4],0,1,&online)||number(argv[5],0,1,&has)||number(argv[6],0,99999,&solar)||
        number(argv[7],0,99999,&house)||number(argv[8],0,100,&batt)||number(argv[9],0,99,&alerts)||
        number(argv[10],0,86400000,&age)||!((w==800&&h==480)||(w==1280&&h==800)))return 2;
-    int press=0,room=0,mask=-1,sample=0;
+    int press=0,room=0,mask=-1,sample=0,pet=-1;
     if((argc>=12&&number(argv[11],0,1,&press))||(argc>=13&&number(argv[12],0,ROOM_COUNT-1,&room))||
-       (argc>=14&&number(argv[13],-1,255,&mask))||(argc>=15&&number(argv[14],0,1,&sample)))return 2;
+       (argc>=14&&number(argv[13],-1,255,&mask))||(argc>=15&&number(argv[14],0,1,&sample))||(argc>=16&&number(argv[15],0,1,&pet)))return 2;
     PanelState st;panel_init(&st,1);panel_connect(&st,1);
     if(has&&panel_snapshot(&st,solar,house,batt,alerts))return 2;
     if(panel_set_room(&st,room)||(mask>=0&&panel_set_widgets(&st,room,(unsigned)mask)))return 2;
+    if(pet>=0&&panel_set_pet(&st,room,pet))return 2;
     if(sample){
         const int temps[]={215,224,193,208},humidities[]={48,53,47,45};
         if(panel_set_clock(&st,(PanelClock){2026,12,20,20,42,17})||

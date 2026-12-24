@@ -31,6 +31,10 @@ typedef struct {
     uint64_t snapshot_ms, now_ms, press_deadline_ms;
     PanelRoom room;
     unsigned widgets[ROOM_COUNT]; /* local preferences in RAM */
+    unsigned pet_rooms; /* one local opt-in bit per room; no network control */
+    uint64_t pet_greet_until, pet_alert_until, pet_pause_ms;
+    int pet_greet_x,pet_greet_mirror;
+    PanelPage pet_greet_page;
     PanelClock clock;
     uint64_t clock_ms;
     int clock_valid, pointer_down;
@@ -77,6 +81,11 @@ PanelRect panel_chat_send_rect(int w,int h,int keyboard);
 PanelRect panel_chat_keyboard_rect(int w,int h,int keyboard);
 int panel_set_room(PanelState *s, int room);
 int panel_set_widgets(PanelState *s, int room, unsigned mask);
+/* Local mascot preference, independent of the four-widget limit. */
+int panel_set_pet(PanelState *s, int room, int enabled);
+PanelRect panel_pet_toggle_rect(int w,int h);
+/* Current visible sprite bounds for future damage tracking; empty when hidden. */
+PanelRect panel_pet_rect(const PanelState *s,int w,int h);
 int panel_set_clock(PanelState *s, PanelClock value);
 int panel_clock_read(const PanelState *s, PanelClock *out);
 int panel_room_snapshot(PanelState *s,int room,int temp_tenths,int humidity);
