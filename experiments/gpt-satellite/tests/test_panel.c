@@ -250,4 +250,73 @@ static void check_visual(int w,int h){
     assert(buf[0]==0x7777&&buf[n+1]==0x7777);free(buf);
     assert(arena[0]==0x1234&&arena[PANEL_IMAGE_PIXELS+1]==0x5678);
 }
-int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+static int contains(PanelRect r,int x,int y){
+    return x>=r.x&&y>=r.y&&x-r.x<r.w&&y-r.y<r.h;
+}
+static void check_pet(int w,int h){
+    PanelState s;panel_init(&s,1);
+    assert(s.pet_rooms==(1u<<ROOM_SALON));
+    assert(panel_set_pet(&s,-1,1)==-1&&panel_set_pet(&s,ROOM_COUNT,1)==-1);
+    assert(panel_set_pet(&s,ROOM_SALON,2)==-1);
+    PanelRect a=panel_pet_rect(&s,w,h);assert(a.w>0&&a.h>0);
+    assert(a.y>=379*h/480&&a.y+a.h<=409*h/480);
+    /* Actual visible differences confined to old/new rectangles at 5 Hz. */
+    size_t stride=(size_t)w+3,n=stride*h;
+    uint16_t *old=malloc((n+2)*sizeof *old),*cur=malloc((n+2)*sizeof *cur);assert(old&&cur);
+    for(size_t i=0;i<n+2;i++)old[i]=cur[i]=0x1234;
+    PanelSurface before={old+1,w,h,(int)stride},after={cur+1,w,h,(int)stride};
+    assert(!panel_draw(&s,before));
+    panel_tick(&s,199);assert(!panel_draw(&s,after)&&!memcmp(old,cur,(n+2)*sizeof *old));
+    panel_tick(&s,200);PanelRect b=panel_pet_rect(&s,w,h);
+    assert(b.x>a.x&&!panel_draw(&s,after));unsigned changed=0;
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+        size_t k=1+(size_t)y*stride+x;
+        if(old[k]!=cur[k]){changed++;assert(contains(a,x,y)||contains(b,x,y));}
+    }
+    assert(changed>0&&changed<(unsigned)(a.w*a.h+b.w*b.h));
+    /* All phases stay inside the dedicated lower or header lane, both resolutions. */
+    for(unsigned f=0;f<800;f++){
+        panel_tick(&s,(uint64_t)(f+2)*200);
+        PanelRect r=panel_pet_rect(&s,w,h);
+        assert(r.x>=20*w/800&&r.x+r.w<=780*w/800&&r.y>=379*h/480&&r.y+r.h<=409*h/480);
+        s.page=PANEL_HOME;r=panel_pet_rect(&s,w,h);
+        assert(r.x>=205*w/800&&r.x+r.w<=455*w/800&&r.y>=14*h/480&&r.y+r.h<=42*h/480);
+        s.page=PANEL_WELCOME;
+    }
+    /* Pet interaction is local, cannot arm PTT, chat or change page. */
+    panel_connect(&s,1);
+    a=panel_pet_rect(&s,w,h);tap(&s,w,h,a);
+    assert(s.pet_greet_until>s.now_ms&&s.page==PANEL_WELCOME&&!s.pressing&&s.chat_phase==CHAT_IDLE);
+    panel_tick(&s,s.now_ms+200);
+    b=panel_pet_rect(&s,w,h);assert(a.x==b.x&&a.y==b.y);
+    uint64_t greet=s.pet_greet_until;tap(&s,w,h,b);assert(s.pet_greet_until==greet);
+    panel_tick(&s,greet);b=panel_pet_rect(&s,w,h);assert(a.x==b.x&&a.y==b.y);
+    assert(!panel_draw(&s,after));
+    /* Local per-room toggle independent of four-widget limit. */
+    tap(&s,w,h,panel_edit_rect(w,h));assert(s.page==PANEL_CUSTOMIZE&&!panel_pet_rect(&s,w,h).w);
+    unsigned mask=s.widgets[ROOM_SALON];
+    tap(&s,w,h,panel_pet_toggle_rect(w,h));assert(!s.pet_rooms&&s.widgets[ROOM_SALON]==mask);
+    tap(&s,w,h,panel_room_rect(w,h,ROOM_CUISINE));
+    tap(&s,w,h,panel_pet_toggle_rect(w,h));assert(s.pet_rooms==(1u<<ROOM_CUISINE));
+    tap(&s,w,h,panel_edit_rect(w,h));assert(s.page==PANEL_WELCOME&&panel_pet_rect(&s,w,h).w);
+    assert(!panel_set_room(&s,ROOM_SALON)&&!panel_pet_rect(&s,w,h).w);
+    assert(!panel_set_room(&s,ROOM_CUISINE));
+    /* No sprite near controls, keyboard or full-screen image. Chat busy
+       gets the confined header thought animation, never a new command. */
+    s.page=PANEL_VOICE;assert(!panel_pet_rect(&s,w,h).w);
+    s.page=PANEL_VISUAL;assert(!panel_pet_rect(&s,w,h).w);
+    s.page=PANEL_CHAT;assert(!panel_pet_rect(&s,w,h).w);
+    s.chat_phase=CHAT_BUSY;a=panel_pet_rect(&s,w,h);
+    assert(a.x>=205*w/800&&a.x+a.w<=455*w/800);
+    s.chat_keyboard=1;assert(!panel_pet_rect(&s,w,h).w);
+    s.chat_keyboard=0;s.chat_phase=CHAT_IDLE;s.page=PANEL_WELCOME;
+    assert(!panel_snapshot(&s,100,200,30,1));uint64_t alert=s.pet_alert_until;
+    assert(alert>s.now_ms);
+    panel_tick(&s,s.now_ms+200);assert(!panel_snapshot(&s,100,200,30,1)&&s.pet_alert_until==alert);
+    assert(!panel_snapshot(&s,100,200,30,2)&&s.pet_alert_until>alert);
+    panel_tick(&s,UINT64_MAX);a=panel_pet_rect(&s,w,h);assert(a.w>0);
+    assert(!panel_draw(&s,after));assert(old[0]==0x1234&&old[n+1]==0x1234&&cur[0]==0x1234&&cur[n+1]==0x1234);
+    for(int y=0;y<h;y++)for(int x=w;x<(int)stride;x++)assert(after.pixels[(size_t)y*stride+x]==0x1234);
+    free(old);free(cur);
+}
+int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);check_pet(800,480);check_pet(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

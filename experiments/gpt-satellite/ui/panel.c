@@ -4,6 +4,7 @@
 #include <string.h>
 #include "font_data.h"
 #include "glyph_lookup.h"
+#include "pug_sprite.h"
 #define RGB(r,g,b) ((uint16_t)(((r)>>3)<<11|((g)>>2)<<5|((b)>>3)))
 #define BG RGB(9,17,29)
 #define CARD RGB(19,31,46)
@@ -92,6 +93,7 @@ PanelRect panel_nav_rect(int w,int h,int i){
     return physical(w,h,(PanelRect){20+slot*154,411,144,50});
 }
 PanelRect panel_edit_rect(int w,int h){return physical(w,h,(PanelRect){618,75,162,36});}
+PanelRect panel_pet_toggle_rect(int w,int h){return physical(w,h,(PanelRect){394,75,206,36});}
 PanelRect panel_room_rect(int w,int h,int i){
     if(i<0||i>=ROOM_COUNT)return (PanelRect){0,0,0,0};
     return physical(w,h,(PanelRect){20+i*192,135,184,46});
@@ -225,7 +227,71 @@ static PanelRect slot_rect(int w,int h,int i){return physical(w,h,(PanelRect){35
 static int inside(PanelRect r,int x,int y){return x>=r.x&&y>=r.y&&x-r.x<r.w&&y-r.y<r.h;}
 static int valid_size(int w,int h){return (w==800&&h==480)||(w==1280&&h==800);}
 static unsigned count_bits(unsigned m){unsigned n=0;while(m){n+=m&1u;m>>=1;}return n;}
-int panel_set_room(PanelState*s,int room){if(room<0||room>=ROOM_COUNT)return -1;s->room=(PanelRoom)room;return 0;}
+static int pet_enabled(const PanelState*s){
+    return (unsigned)s->room<ROOM_COUNT && (s->pet_rooms&(1u<<s->room));
+}
+typedef struct {int x,y,pose,mirror;} PetPose;
+/* Dedicated blank rails: bottom of welcome (below cards, above navigation),
+ * header gap elsewhere. No overlay on keyboard, PTT, full visuals or settings.
+ * Phase uses monotonic time only; deterministic and no heap, timers or RNG. */
+static PetPose pet_pose(const PanelState*s){
+    PetPose p={0,0,-1,0};
+    if(!pet_enabled(s))return p;
+    if(s->page==PANEL_CHAT){
+        if(!s->chat_keyboard&&s->chat_phase==CHAT_BUSY)
+            p=(PetPose){390,14,(s->now_ms/400)%2?PUG_THINK:PUG_SIT,0};
+        return p;
+    }
+    if(s->page!=PANEL_WELCOME&&s->page!=PANEL_HOME&&s->page!=PANEL_MEDIA&&s->page!=PANEL_STATUS)return p;
+    int left=s->page==PANEL_WELCOME?20:205, y=s->page==PANEL_WELCOME?380:14;
+    unsigned travel=s->page==PANEL_WELCOME?120:35; /* 6 logical pixels/200 ms */
+    uint64_t remaining=s->now_ms<s->pet_greet_until?s->pet_greet_until-s->now_ms:0;
+    uint64_t paused=s->pet_pause_ms>=remaining?s->pet_pause_ms-remaining:0;
+    uint64_t motion=s->now_ms>=paused?s->now_ms-paused:0;
+    unsigned f=(unsigned)((motion/200)%(travel*2+36));
+    p.y=y;p.x=left;
+    if(f<travel){p.x+=(int)f*6;p.pose=f%2?PUG_WALK_A:PUG_WALK_B;}
+    else if(f<travel+12){p.x+=(int)travel*6;p.pose=PUG_SIT;}
+    else if(f<travel*2+12){
+        unsigned n=f-travel-12;p.x+=(int)(travel-n)*6;p.mirror=1;
+        p.pose=f%2?PUG_WALK_A:PUG_WALK_B;
+    }else{p.pose=PUG_NAP;}
+    if(s->now_ms<s->pet_alert_until){
+        p.pose=(s->now_ms/400)%2?PUG_ALERT:PUG_SIT;
+    }
+    if(s->now_ms<s->pet_greet_until&&s->pet_greet_page==s->page&&
+       s->pet_greet_x>=left&&s->pet_greet_x<=left+(int)travel*6){
+        p.x=s->pet_greet_x;p.mirror=!!s->pet_greet_mirror;
+        p.pose=(s->now_ms/200)%2?PUG_GREET:PUG_SIT;
+    }
+    return p;
+}
+PanelRect panel_pet_rect(const PanelState*s,int w,int h){
+    if(!s||!valid_size(w,h))return (PanelRect){0,0,0,0};
+    PetPose p=pet_pose(s);
+    if(p.pose<0)return (PanelRect){0,0,0,0};
+    return physical(w,h,(PanelRect){p.x,p.y,PUG_W,PUG_H});
+}
+static uint64_t pet_deadline(uint64_t now,unsigned duration){
+    return now>UINT64_MAX-duration?UINT64_MAX:now+duration;
+}
+static void pet_cancel_greet(PanelState*s){
+    uint64_t remaining=s->now_ms<s->pet_greet_until?s->pet_greet_until-s->now_ms:0;
+    if(s->pet_pause_ms>=remaining)s->pet_pause_ms-=remaining;
+    s->pet_greet_until=0;
+}
+int panel_set_pet(PanelState*s,int room,int enabled){
+    if(!s||room<0||room>=ROOM_COUNT||(enabled!=0&&enabled!=1))return -1;
+    if(enabled)s->pet_rooms|=1u<<room;
+    else s->pet_rooms&=~(1u<<room);
+    if(room==(int)s->room)pet_cancel_greet(s);
+    return 0;
+}
+int panel_set_room(PanelState*s,int room){
+    if(room<0||room>=ROOM_COUNT)return -1;
+    if((int)s->room!=room)pet_cancel_greet(s);
+    s->room=(PanelRoom)room;return 0;
+}
 int panel_set_widgets(PanelState*s,int room,unsigned mask){
     if(room<0||room>=ROOM_COUNT||mask>>W_COUNT||count_bits(mask)>4)return -1;
     s->widgets[room]=mask;return 0;
@@ -252,6 +318,7 @@ int panel_room_snapshot(PanelState*s,int room,int temp,int humidity){
 }
 void panel_init(PanelState*s,int voice){
     memset(s,0,sizeof *s);s->voice_capable=!!voice;s->page=PANEL_WELCOME;
+    s->pet_rooms=1u<<ROOM_SALON;
     s->widgets[ROOM_SALON]=(1u<<W_SOLAR)|(1u<<W_HOUSE)|(1u<<W_TEMP)|(1u<<W_MEDIA);
     s->widgets[ROOM_CUISINE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS)|(1u<<W_SOLAR);
     s->widgets[ROOM_CHAMBRE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS);
@@ -263,6 +330,8 @@ void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->h
     s->chat_cancel=0;s->image_loading=0;}}
 int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     if(!s->connected || solar<0 || solar>99999 || house<0 || house>99999 || batt<0 || batt>100 || alerts<0 || alerts>99)return -1;
+    if(alerts>0&&(!s->has_snapshot||alerts>s->alerts))
+        s->pet_alert_until=pet_deadline(s->now_ms,3000);
     s->solar_w=solar;s->house_w=house;s->battery_pct=batt;s->alerts=alerts;
     s->snapshot_ms=s->now_ms;s->has_snapshot=1;return 0;
 }
@@ -292,6 +361,17 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
     if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
     s->pointer_down=1; /* latch before checking coordinates, even outside screen */
     if(!valid){panel_cancel(s);return;}
+    if(s->page!=PANEL_CHAT&&inside(panel_pet_rect(s,w,h),x,y)){
+        PetPose p=pet_pose(s);
+        /* A tap pauses the path instead of jumping to an elapsed position
+         * after waving. Repeated taps during that wave do not extend it. */
+        if(now_ms<s->pet_greet_until&&s->pet_greet_page==s->page)return;
+        pet_cancel_greet(s);
+        s->pet_greet_until=pet_deadline(now_ms,2000);
+        s->pet_pause_ms=pet_deadline(s->pet_pause_ms,(unsigned)(s->pet_greet_until-now_ms));
+        s->pet_greet_x=p.x;s->pet_greet_mirror=p.mirror;s->pet_greet_page=s->page;
+        return;
+    }
     if(inside(panel_chat_rect(w,h),x,y)){s->page=PANEL_CHAT;panel_cancel(s);return;}
     if(s->page==PANEL_VISUAL&&inside(panel_visual_back_rect(w,h),x,y)){s->page=PANEL_CHAT;return;}
     if(s->page==PANEL_CHAT){
@@ -319,6 +399,7 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
        if(n>0&&n<4&&inside(slot_rect(w,h,(int)n),x,y)){s->page=PANEL_CUSTOMIZE;return;}
     }
     if(s->page==PANEL_CUSTOMIZE){
+       if(inside(panel_pet_toggle_rect(w,h),x,y)){(void)panel_set_pet(s,s->room,!pet_enabled(s));return;}
        for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
        for(int i=0;i<W_COUNT;i++)if(inside(panel_widget_rect(w,h,i),x,y)){
           panel_set_widgets(s,s->room,s->widgets[s->room]^(1u<<i));return;
@@ -345,7 +426,7 @@ static void header(PanelSurface s,const PanelState*st){
 static void navigation(PanelSurface s,const PanelState*st){
     const char*labels[]={"Accueil","Maison","Parler","Médias","État"};
     const int icons[]={6,0,1,2,3};
-    box(s,20,395,760,1,EDGE);
+    box(s,20,st->page==PANEL_WELCOME&&pet_enabled(st)?409:395,760,1,EDGE);
     for(int i=0;i<5;i++){
       int page=i==0?PANEL_WELCOME:i-1;
       int x=20+i*154,active=page==(int)st->page||(page==PANEL_WELCOME&&st->page==PANEL_CUSTOMIZE);
@@ -510,6 +591,9 @@ static void welcome(PanelSurface s,const PanelState*st){
 static void customize(PanelSurface s,const PanelState*st){
     text(s,20,73,"Personnaliser l'accueil",&title_font,TEXT,BG);
     rounded(s,618,75,162,36,12,TEAL);ct(s,618,82,162,"Terminer",&medium_font,BG,TEAL);
+    int pet=pet_enabled(st);uint16_t pet_bg=pet?DARK:CARD2;
+    rounded(s,394,75,206,36,12,pet_bg);
+    ct(s,394,83,206,pet?"Carlin : actif":"Carlin : masqué",&medium_font,pet?TEAL:DIM,pet_bg);
     text(s,20,111,"Choisir la pièce",&small_font,DIM,BG);
     for(int i=0;i<ROOM_COUNT;i++){
         int x=20+i*192,selected=(int)st->room==i;
@@ -718,6 +802,26 @@ static void chat_view(PanelSurface s,const PanelState*st){
     }
 }
 
+static unsigned pug_pixel(int pose,int x,int y,int mirror){
+    if(mirror)x=PUG_W-1-x;
+    unsigned b=pug_atlas[pose][y][x/2];
+    return x%2?b&15:b>>4;
+}
+static void draw_pet(PanelSurface s,const PanelState*st){
+    PetPose p=pet_pose(st);
+    if(p.pose<0)return;
+    /* Coalesce horizontal runs: only non-transparent pixels touch the surface. */
+    for(int y=0;y<PUG_H;y++){
+        for(int x=0;x<PUG_W;){
+            unsigned c=pug_pixel(p.pose,x,y,p.mirror);
+            int end=x+1;
+            while(end<PUG_W&&pug_pixel(p.pose,end,y,p.mirror)==c)end++;
+            if(c)box(s,p.x+x,p.y+y,end-x,1,pug_palette[c]);
+            x=end;
+        }
+    }
+}
+
 int panel_draw(const PanelState*st,PanelSurface s){
     if(!st||!s.pixels||!valid_size(s.width,s.height)||s.stride<s.width||s.stride>8192)return -1;
     fill(s,0,0,s.width,s.height,BG);header(s,st);
@@ -734,5 +838,5 @@ int panel_draw(const PanelState*st,PanelSurface s){
     else if(st->page==PANEL_CHAT)chat_view(s,st);
     else if(st->page==PANEL_VISUAL)visual_full(s,st);
     else status(s,st);
-    navigation(s,st);return 0;
+    navigation(s,st);draw_pet(s,st);return 0;
 }
