@@ -17,6 +17,7 @@ CONFIG_SYSFS=y
 CONFIG_FB=y
 CONFIG_INPUT_EVDEV=y
 CONFIG_IKCONFIG=y
+CONFIG_KERNEL_GZIP=y
 CONFIG_LOG_BUF_SHIFT=17
 CONFIG_PAGE_OFFSET=0xC0000000
 # CONFIG_MMC is not set
@@ -25,7 +26,7 @@ CONFIG_PAGE_OFFSET=0xC0000000
 CONFIG_MODULES_USE_ELF_REL=y'
 printf '%s\n' "$base" >"$W/ok"; printf '%s\n' "$base" | gzip -n >"$W/ok.gz"
 pass=0; fail=0
-t() { want=$1; desc=$2; shift 2; $G "$@" >"$W/log" 2>&1; got=$?
+t() { want=$1; desc=$2; shift 2; $G "$@" >"$W/log" 2>&1; got=$?; [ -n "${SHOW:-}" ] && grep -h "ÉCHEC barrière" "$W/log" | head -2 | sed "s/^/      /"
   if [ $got = $want ]; then echo "PASS ($got) $desc"; pass=$((pass+1)); else echo "FAIL attendu $want obtenu $got : $desc"; sed 's/^/   /' "$W/log"; fail=$((fail+1)); fi; }
 add() { { printf '%s\n' "$base"; printf '%b\n' "$1"; } >"$W/c"; }
 C="console=tty0 ro rdinit=/init sat.rotation=90"
@@ -56,15 +57,42 @@ t 0 "ligne bornée complète acceptée" --config "$W/ok" --cmdline "console=ttyS
 t 1 "ajout du chargeur inconnu → STOP (liste vide tant que non inventoriée)" --config "$W/ok" --cmdline "$C" --bootloader-extra "tegrapart=recovery:1:2:800"
 : >"$W/empty"; t 1 "fichier vide refusé" --config "$W/empty" --cmdline "$C"
 t 2 "fichier absent → illisible" --config "$W/absent" --cmdline "$C"
-# --- image réelle (synthétique ici) : config embarquée, ramdisk, ligne ---
+# --- image réelle (synthétique ici) : profil v0 minimal, zImage, config embarquée, ramdisk, ligne ---
 head -c 4096 /dev/urandom >"$W/rd"; RS=$(sha256sum "$W/rd" | cut -d' ' -f1)
-python3 "$HERE/mkfakeboot.py" "$W/ok" "$W/rd" "$C" "$W/boot.img"
-t 0 "boot.img : config embarquée = .config, ramdisk et ligne identiques" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot.img" --initramfs-sha256 "$RS"
-add "# CONFIG_SND is not set"; python3 "$HERE/mkfakeboot.py" "$W/c" "$W/rd" "$C" "$W/boot2.img"
-t 1 "boot.img : noyau construit avec une AUTRE config que celle contrôlée" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot2.img" --initramfs-sha256 "$RS"
-t 1 "boot.img : ramdisk différent de l'initramfs validé" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot.img" --initramfs-sha256 "$(printf '%064d' 0)"
-python3 "$HERE/mkfakeboot.py" "$W/ok" "$W/rd" "$C quiet" "$W/boot3.img"
-t 1 "boot.img : ligne de l'en-tête ≠ ligne contrôlée" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot3.img" --initramfs-sha256 "$RS"
-python3 "$HERE/mkfakeboot.py" "$W/ok" "$W/rd" "$C" "$W/boot4.img" --no-ikconfig
-t 1 "boot.img : noyau sans config embarquée" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot4.img" --initramfs-sha256 "$RS"
+mk() { out=$1; shift; python3 "$HERE/mkfakeboot.py" "$W/ok" "$W/rd" "$C" "$W/$out" --zimage-out "$W/$out.z" "$@"; }
+zs() { sha256sum "$W/$1.z" | cut -d' ' -f1; }
+tb() { w=$1; d=$2; img=$3; shift 3; t "$w" "$d" --config "$W/ok" --cmdline "$C" --bootimg "$W/$img" --initramfs-sha256 "$RS" --zimage-sha256 "$(zs "$img")" "$@"; }
+mk boot.img
+tb 0 "boot.img conforme (non final)" boot.img
+BS=$(sha256sum "$W/boot.img" | cut -d' ' -f1)
+tb 0 "boot.img : contrôle FINAL avec l'empreinte du manifeste" boot.img --bootimg-sha256 "$BS"
+grep -q '^MANIFESTE {' "$W/log" && grep -q "$BS" "$W/log" && { echo "PASS manifeste émis (boot.img, zImage, ramdisk, config, ligne)"; pass=$((pass+1)); } || { echo "FAIL manifeste absent"; fail=$((fail+1)); }
+tb 1 "boot.img : empreinte finale différente du manifeste" boot.img --bootimg-sha256 "$(printf '%064d' 1)"
+t 1 "boot.img : zImage ≠ celui de la construction relue" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot.img" --initramfs-sha256 "$RS" --zimage-sha256 "$(printf '%064d' 2)"
+t 2 "--bootimg sans --zimage-sha256 → usage" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot.img" --initramfs-sha256 "$RS"
+# --- les 4 cas GPT acceptés par la v2, plus variantes ---
+{ mk g1.img --extra-cmdline " rw root=/dev/mmcblk0p3"; tb 1 "GPT 1 : extra_cmdline « rw root=/dev/mmcblk0p3 »" g1.img; }
+{ mk g2.img --second 128; tb 1 "GPT 2 : second_size 128 / second_addr sans charge" g2.img; }
+{ mk g3.img --trailing "EXTRA-UNCHECKED-PAYLOAD"; tb 1 "GPT 3 : octets après le dernier remplissage" g3.img; }
+{ printf '%s\n' "$base"; echo "CONFIG_MMC=y"; } >"$W/mmc"
+{ python3 "$HERE/mkfakeboot.py" "$W/mmc" "$W/rd" "$C" "$W/g4.img" --zimage-out "$W/g4.img.z" --plain-ikconfig "$W/ok"
+  tb 1 "GPT 4 : IKCONFIG conforme en clair avant un flux contenant CONFIG_MMC=y" g4.img; }
+{ mk g5.img --appended-dtb; tb 1 "zImage + DTB ajouté (taille déclarée ≠ segment) → STOP" g5.img; }
+python3 - "$W/boot.img" "$W/g6.img" <<'PY'
+import sys; b = bytearray(open(sys.argv[1], "rb").read()); i = 64 + b[64:576].index(0) + 1; b[i:i+9] = b" rw root=" ; open(sys.argv[2], "wb").write(b)
+PY
+cp "$W/boot.img.z" "$W/g6.img.z"
+tb 1 "ligne cachée après le NUL du champ cmdline" g6.img
+python3 - "$W/boot.img" "$W/g7.img" <<'PY'
+import sys; b = bytearray(open(sys.argv[1], "rb").read()); b[2000] = 0x41; open(sys.argv[2], "wb").write(b)
+PY
+cp "$W/boot.img.z" "$W/g7.img.z"
+tb 1 "remplissage d'en-tête non nul" g7.img
+{ mk g8.img --no-ikconfig; tb 1 "noyau sans configuration embarquée" g8.img; }
+add "# CONFIG_SND is not set"; python3 "$HERE/mkfakeboot.py" "$W/c" "$W/rd" "$C" "$W/g9.img" --zimage-out "$W/g9.img.z"
+tb 1 "noyau construit avec une AUTRE config que celle contrôlée" g9.img
+t 1 "ramdisk ≠ initramfs validé" --config "$W/ok" --cmdline "$C" --bootimg "$W/boot.img" --initramfs-sha256 "$(printf '%064d' 0)" --zimage-sha256 "$(zs boot.img)"
+python3 "$HERE/mkfakeboot.py" "$W/ok" "$W/rd" "$C quiet" "$W/g10.img" --zimage-out "$W/g10.img.z"
+tb 1 "ligne de l'en-tête ≠ ligne contrôlée" g10.img
+printf '%s\n' "$base" | grep -v KERNEL_GZIP >"$W/c"; t 1 "KERNEL_GZIP absent (compression non qualifiée)" --config "$W/c" --cmdline "$C"
 echo "RÉSUMÉ kconfig_gate : $pass/$((pass+fail))"; [ $fail -eq 0 ]

@@ -30,6 +30,7 @@
 #include <sys/auxv.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -40,7 +41,7 @@
 #include <sound/asound.h>
 #include <drm/drm.h>
 
-#define PROBE_VERSION "0.2"
+#define PROBE_VERSION "0.3"
 
 /* ---------- sortie JSON minimale ---------- */
 static int first = 1;
@@ -76,6 +77,34 @@ static int ro_open(const char *path, int flags) {
     return open(path, flags | O_CLOEXEC);
 }
 
+/* v0.3 (GT-N5110, Android 4.4) : aucun identifiant matériel unique dans le
+ * rapport. Lignes « Serial » de /proc/cpuinfo et paramètres de ligne de commande
+ * du type androidboot.serialno=, *mac*=, imei=, uuid= masqués avant sortie. */
+static int secret_key(const char *k, size_t n) {
+    static const char *bad[] = {"serial", "mac", "imei", "meid", "uuid", "cid", "bdaddr", "btaddr", "hwid", NULL};
+    char low[64]; size_t m = n < sizeof low - 1 ? n : sizeof low - 1;
+    for (size_t i = 0; i < m; i++) low[i] = (char)(k[i] >= 'A' && k[i] <= 'Z' ? k[i] + 32 : k[i]);
+    low[m] = 0;
+    for (int i = 0; bad[i]; i++) if (strstr(low, bad[i])) return 1;
+    return 0;
+}
+static void redact(char *buf) {
+    /* cpuinfo : « Serial\t\t: 0123… » ; cmdline : « clé=valeur » séparés par des espaces */
+    for (char *l = buf; *l;) {
+        char *e = strchr(l, '\n'); size_t len = e ? (size_t)(e - l) : strlen(l);
+        char *c = memchr(l, ':', len);
+        if (c && !memchr(l, '=', (size_t)(c - l)) && secret_key(l, (size_t)(c - l))) for (char *q = c + 1; q < l + len; q++) if (*q != ' ' && *q != '\t') *q = 'x';
+        l = e ? e + 1 : l + len;
+    }
+    for (char *t = buf; *t;) {
+        while (*t == ' ' || *t == '\n') t++;
+        char *end = t; while (*end && *end != ' ' && *end != '\n') end++;
+        char *eq = memchr(t, '=', (size_t)(end - t));
+        if (eq && secret_key(t, (size_t)(eq - t))) for (char *q = eq + 1; q < end; q++) *q = 'x';
+        t = end;
+    }
+}
+static int redact_next;   /* le prochain read_text masque les identifiants */
 static void read_text(const char *k, const char *path, size_t max) {
     char buf[4096];
     if (max >= sizeof buf) max = sizeof buf - 1;
@@ -86,6 +115,8 @@ static void read_text(const char *k, const char *path, size_t max) {
     close(fd);
     if (n < 0) { printf("{\"erreur\": "); jstr_raw(strerror(errno)); printf("}"); return; }
     buf[n] = 0;
+    if (redact_next) redact(buf);
+    redact_next = 0;
     jstr_raw(buf);
 }
 
@@ -201,10 +232,20 @@ static void probe_kuser(void) {
 
 /* ---------- framebuffer ---------- */
 static void probe_fb(void) {
+    /* Android : /dev/graphics/fbN ; Linux : /dev/fbN. Doublons écartés par st_rdev.
+     * FBIOGET_* seulement : pas de mmap, pas de FBIOPUT, pas de FBIOPAN, pas d'écriture
+     * (Android possède l'écran pendant la sonde). */
     jkey("framebuffers"); printf("[");
-    int n = 0;
-    for (int i = 0; i < 4; i++) {
-        char p[32]; snprintf(p, sizeof p, "/dev/fb%d", i);
+    int n = 0; dev_t seen[32]; int ns = 0;
+    static const char *pre[] = {"/dev/graphics/fb", "/dev/fb"};
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 16; i++) {
+        char p[40]; snprintf(p, sizeof p, "%s%d", pre[k], i);
+        struct stat st; memset(&st, 0, sizeof st);
+        if (stat(p, &st) == 0) {
+            int dup = 0; for (int j = 0; j < ns; j++) if (seen[j] == st.st_rdev) dup = 1;
+            if (dup) continue;
+            if (ns < 32) seen[ns++] = st.st_rdev;
+        }
         int fd = dev_open(p, O_RDONLY, &n);
         if (fd < 0) continue;
         struct fb_var_screeninfo v; struct fb_fix_screeninfo f;
@@ -215,12 +256,18 @@ static void probe_fb(void) {
         printf("%s\n    {\"dev\": \"%s\", \"vscreeninfo\": %s, \"fscreeninfo\": %s, \"id\": ",
                n++ ? "," : "", p, rv ? "\"erreur\"" : "\"ok\"", rf ? "\"erreur\"" : "\"ok\"");
         jstr_raw(id);
+        int dbl = !rv && !rf && v.yres && v.yres_virtual >= 2 * v.yres && f.line_length &&
+                  (unsigned long long)f.smem_len >= 2ull * f.line_length * v.yres;
         printf(", \"xres\": %u, \"yres\": %u, \"xres_virtual\": %u, \"yres_virtual\": %u, "
-               "\"bpp\": %u, \"line_length\": %u, \"smem_len\": %u, "
-               "\"rgb\": \"r%u@%u g%u@%u b%u@%u\", \"mm\": \"%ux%u\"}",
-               v.xres, v.yres, v.xres_virtual, v.yres_virtual, v.bits_per_pixel, f.line_length,
+               "\"xoffset\": %u, \"yoffset\": %u, \"bpp\": %u, \"line_length\": %u, \"smem_len\": %u, "
+               "\"rgb\": \"r%u@%u g%u@%u b%u@%u t%u@%u\", \"mm\": \"%ux%u\", \"type\": %u, \"visual\": %u, "
+               "\"ypanstep\": %u, \"ywrapstep\": %u, \"activate\": %u, \"rotate\": %u, \"nonstd\": %u, "
+               "\"double_tampon_plausible\": %d, \"rdev\": \"%u:%u\"}",
+               v.xres, v.yres, v.xres_virtual, v.yres_virtual, v.xoffset, v.yoffset, v.bits_per_pixel, f.line_length,
                f.smem_len, v.red.length, v.red.offset, v.green.length, v.green.offset,
-               v.blue.length, v.blue.offset, v.width, v.height);
+               v.blue.length, v.blue.offset, v.transp.length, v.transp.offset, v.width, v.height, f.type, f.visual,
+               f.ypanstep, f.ywrapstep, v.activate, v.rotate, v.nonstd, dbl,
+               (unsigned)major(st.st_rdev), (unsigned)minor(st.st_rdev));
     }
     printf("%s]", n ? "\n  " : "");
 }
@@ -246,7 +293,7 @@ static void absinfo(int fd, int code, const char *name, int *firstabs) {
 static void probe_input(void) {
     jkey("input"); printf("[");
     int n = 0;
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 32; i++) {
         char p[32]; snprintf(p, sizeof p, "/dev/input/event%d", i);
         int fd = dev_open(p, O_RDONLY | O_NONBLOCK, &n);
         if (fd < 0) continue;
@@ -257,10 +304,21 @@ static void probe_input(void) {
         ioctl(fd, EVIOCGID, &id);
         ioctl(fd, EVIOCGBIT(0, sizeof ev), ev);
         ioctl(fd, EVIOCGBIT(EV_ABS, sizeof ab), ab);
+        unsigned long kb[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
+        unsigned long pr[(INPUT_PROP_MAX + 8 * sizeof(long)) / (8 * sizeof(long))] = {0};
+        int gk = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof kb), kb), gp = ioctl(fd, EVIOCGPROP(sizeof pr), pr), ver = 0;
+        ioctl(fd, EVIOCGVERSION, &ver);
         printf("%s\n    {\"dev\": \"%s\", \"nom\": ", n++ ? "," : "", p);
         jstr_raw(name);
-        printf(", \"bus\": %u, \"vendor\": %u, \"product\": %u, \"EV_KEY\": %d, \"EV_ABS\": %d, \"axes\": {",
-               id.bustype, id.vendor, id.product, (int)TESTBIT(EV_KEY, ev), (int)TESTBIT(EV_ABS, ev));
+        int mt_slot = TESTBIT(EV_ABS, ev) && TESTBIT(ABS_MT_SLOT, ab), mt_pos = TESTBIT(EV_ABS, ev) && TESTBIT(ABS_MT_POSITION_X, ab);
+        printf(", \"bus\": %u, \"vendor\": %u, \"product\": %u, \"evdev_version\": \"0x%x\", \"EV_KEY\": %d, \"EV_ABS\": %d, "
+               "\"EV_SYN\": %d, \"BTN_TOUCH\": %d, \"BTN_TOOL_PEN\": %d, \"BTN_TOOL_FINGER\": %d, \"KEY_POWER\": %d, "
+               "\"INPUT_PROP_DIRECT\": %s, \"protocole_mt\": \"%s\", \"axes\": {",
+               id.bustype, id.vendor, id.product, (unsigned)ver, (int)TESTBIT(EV_KEY, ev), (int)TESTBIT(EV_ABS, ev),
+               (int)TESTBIT(EV_SYN, ev), gk >= 0 && TESTBIT(BTN_TOUCH, kb), gk >= 0 && TESTBIT(BTN_TOOL_PEN, kb),
+               gk >= 0 && TESTBIT(BTN_TOOL_FINGER, kb), gk >= 0 && TESTBIT(KEY_POWER, kb),
+               gp < 0 ? "\"inconnu\"" : TESTBIT(INPUT_PROP_DIRECT, pr) ? "1" : "0",
+               mt_slot ? "B" : mt_pos ? "A" : "aucun");
         int fa = 1;
         if (TESTBIT(EV_ABS, ev)) {
             if (TESTBIT(ABS_X, ab)) absinfo(fd, ABS_X, "ABS_X", &fa);
@@ -269,6 +327,11 @@ static void probe_input(void) {
 #ifdef ABS_MT_POSITION_X
             if (TESTBIT(ABS_MT_POSITION_X, ab)) absinfo(fd, ABS_MT_POSITION_X, "ABS_MT_POSITION_X", &fa);
             if (TESTBIT(ABS_MT_POSITION_Y, ab)) absinfo(fd, ABS_MT_POSITION_Y, "ABS_MT_POSITION_Y", &fa);
+            if (TESTBIT(ABS_MT_SLOT, ab)) absinfo(fd, ABS_MT_SLOT, "ABS_MT_SLOT", &fa);
+            if (TESTBIT(ABS_MT_TRACKING_ID, ab)) absinfo(fd, ABS_MT_TRACKING_ID, "ABS_MT_TRACKING_ID", &fa);
+            if (TESTBIT(ABS_MT_PRESSURE, ab)) absinfo(fd, ABS_MT_PRESSURE, "ABS_MT_PRESSURE", &fa);
+            if (TESTBIT(ABS_MT_TOUCH_MAJOR, ab)) absinfo(fd, ABS_MT_TOUCH_MAJOR, "ABS_MT_TOUCH_MAJOR", &fa);
+            if (TESTBIT(ABS_MT_TOOL_TYPE, ab)) absinfo(fd, ABS_MT_TOOL_TYPE, "ABS_MT_TOOL_TYPE", &fa);
 #endif
         }
         printf("}}");
@@ -391,7 +454,13 @@ int main(void) {
     probe_kuser();
     probe_syscalls();
     read_text("proc_version", "/proc/version", 512);
-    read_text("proc_cpuinfo", "/proc/cpuinfo", 2048);
+    redact_next = 1; read_text("proc_cpuinfo", "/proc/cpuinfo", 3000);
+    read_text("cpu_possible", "/sys/devices/system/cpu/possible", 32);
+    read_text("cpu_present", "/sys/devices/system/cpu/present", 32);
+    read_text("cpu_online", "/sys/devices/system/cpu/online", 32);
+    read_text("cpu0_max_freq_khz", "/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", 32);
+    /* paramètres AJOUTÉS par le chargeur : inventaire pour kconfig_gate --bootloader-extra */
+    redact_next = 1; read_text("proc_cmdline", "/proc/cmdline", 2048);
     read_text("proc_meminfo_debut", "/proc/meminfo", 400);
     read_text("entropy_avail", "/proc/sys/kernel/random/entropy_avail", 32);
     jstr("dev_hwrng", exists("/dev/hwrng"));

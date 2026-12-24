@@ -25,15 +25,23 @@ symboles n'analyse pas le code d'un noyau constructeur. Il refuse, fermé en
    Les paramètres AJOUTÉS par le chargeur (lus dans /proc/cmdline effective
    par la sonde) passent par --bootloader-extra, sans aucune clé autorisée
    par défaut : inconnu = STOP, jusqu'à inventaire.
-5. --bootimg : vérifie l'image RÉELLEMENT construite — config extraite du
-   noyau (IKCFG_ST…IKCFG_ED dans le zImage décompressé) identique octet pour
-   octet au --config fourni, ramdisk = empreinte de l'initramfs validé R10
-   (--initramfs-sha256), ligne de commande de l'en-tête = --cmdline.
+5. --bootimg : vérifie l'image RÉELLEMENT construite, profil v0 MINIMAL
+   (revue GPT 7894791269) : en-tête canonique sans seconde charge, champs texte
+   remplis de zéros après NUL, extra_cmdline vide, longueur exacte et
+   remplissages nuls ; noyau = zImage ARM identifié dont la taille déclarée
+   égale le segment (DTB ajouté, signature, bas de page = STOP), d'empreinte
+   --zimage-sha256 (construction relue) ; config cherchée UNIQUEMENT dans
+   l'unique flux gzip décompressé du zImage, un seul IKCONFIG, identique au
+   --config ; ramdisk = --initramfs-sha256 ; ligne de l'en-tête = --cmdline.
+   Un IKCONFIG peut être forgé : ceci ne démontre JAMAIS le code du noyau.
+   Contrôle FINAL distinct : --bootimg-sha256 (manifeste relu), juste avant
+   flash ; un code 0 de ce filtre n'autorise rien à lui seul.
 
 Usage : kconfig_gate.py --config .config --cmdline "…" [--bootloader-extra "…"]
-                        [--bootimg boot.img --initramfs-sha256 SHA]
+                        [--bootimg boot.img --initramfs-sha256 SHA --zimage-sha256 SHA
+                         [--bootimg-sha256 SHA]]
 Codes : 0 conforme ; 1 non conforme (STOP) ; 2 usage / fichier illisible."""
-import argparse, gzip, hashlib, re, struct, sys, zlib
+import argparse, gzip, hashlib, json, re, struct, sys, zlib
 
 FORBIDDEN = [  # symbole exact ou préfixe suivi de « _ »
     "BLOCK", "MMC", "SDIO", "MTD", "NAND", "SCSI", "BLK_DEV", "ATA", "SATA", "USB_STORAGE", "MD", "UBI",
@@ -44,7 +52,7 @@ FORBIDDEN = [  # symbole exact ou préfixe suivi de « _ »
     "KEXEC", "CMDLINE_FORCE", "CMDLINE_EXTEND",
 ]
 ALLOWED_EXCEPT = ("ATAGS", "ATAGS_PROC", "MODULES_USE_ELF_REL", "BLK_DEV_INITRD", "MDIO", "NET_VENDOR")
-REQUIRED_Y = ["BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "PROC_FS", "SYSFS", "FB", "INPUT_EVDEV", "IKCONFIG"]
+REQUIRED_Y = ["BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "PROC_FS", "SYSFS", "FB", "INPUT_EVDEV", "IKCONFIG", "KERNEL_GZIP"]
 LINE = re.compile(r'^CONFIG_([A-Z0-9_]+)=(y|m|-?[0-9]+|0x[0-9a-fA-F]+|"(?:[^"\\]|\\.)*")$')
 UNSET = re.compile(r"^# CONFIG_([A-Z0-9_]+) is not set$")
 CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeur)
@@ -125,55 +133,112 @@ def check_cmdline(cmd, allowed, what):
     return bad, count
 
 
+ZIMAGE_MAGIC = 0x016F2818
+
+
 def ikconfig_from_kernel(kernel):
-    """config embarquée (IKCONFIG) : zImage → première charge gzip décompressée → IKCFG_ST…IKCFG_ED"""
-    cands = [kernel]
+    """Revue GPT 7894791269, cas 4 : la configuration n'est cherchée QUE dans la
+    charge décompressée du zImage identifié. Exigé : en-tête zImage ARM (magique
+    à 0x24), taille déclarée = segment noyau (sinon DTB ajouté ou bourrage : STOP),
+    aucun marqueur IKCFG en clair, UN SEUL flux gzip décompressible jusqu'à sa fin,
+    et dedans exactement un couple IKCFG_ST…IKCFG_ED. Renvoie (config, motif)."""
+    if len(kernel) < 0x30:
+        return None, "noyau trop court pour un zImage"
+    magic, start, end = struct.unpack_from("<III", kernel, 0x24)
+    if magic != ZIMAGE_MAGIC:
+        return None, "en-tête zImage ARM absent (magique 0x016F2818 à 0x24)"
+    if start != 0 or end != len(kernel):
+        return None, ("taille zImage déclarée %d ≠ segment noyau %d : DTB ajouté, signature ou bourrage — "
+                      "format non qualifié, STOP" % (end - start, len(kernel)))
+    if b"IKCFG_ST" in kernel or b"IKCFG_ED" in kernel:
+        return None, "marqueur IKCONFIG en clair dans le zImage (configuration ambiguë)"
+    streams = []
     off = kernel.find(b"\x1f\x8b\x08")
-    while off >= 0 and len(cands) < 4:
+    while off >= 0:
+        d = zlib.decompressobj(16 + 15)
         try:
-            d = zlib.decompressobj(16 + 15); cands.append(d.decompress(kernel[off:], 256 << 20)); break
+            data = d.decompress(kernel[off:], 256 << 20)
+            if d.eof and not d.unconsumed_tail:
+                streams.append((off, data, len(kernel) - off - len(d.unused_data)))
         except zlib.error:
-            off = kernel.find(b"\x1f\x8b\x08", off + 1)
-    for img in cands:
-        a = img.find(b"IKCFG_ST")
-        if a >= 0:
-            b = img.find(b"IKCFG_ED", a)
-            if b < 0:
-                return None
-            try:
-                return gzip.decompress(img[a + 8:b])
-            except Exception:
-                return None
-    return None
+            pass
+        off = kernel.find(b"\x1f\x8b\x08", off + 1)
+    # un flux et ses éventuels faux départs internes : on garde les flux disjoints
+    disjoint = []
+    for o, data, n in streams:
+        if not any(o2 <= o < o2 + n2 for o2, _, n2 in disjoint):
+            disjoint.append((o, data, n))
+    if len(disjoint) != 1:
+        return None, "%d flux gzip complets dans le zImage (exactement 1 attendu)" % len(disjoint)
+    img = disjoint[0][1]
+    if img.count(b"IKCFG_ST") != 1 or img.count(b"IKCFG_ED") != 1:
+        return None, "IKCONFIG absent ou multiple dans la charge décompressée"
+    a, b = img.find(b"IKCFG_ST"), img.find(b"IKCFG_ED")
+    if b < a:
+        return None, "marqueurs IKCONFIG dans le désordre"
+    try:
+        return gzip.decompress(img[a + 8:b]), None
+    except Exception:
+        return None, "IKCONFIG non décompressible"
 
 
-def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha):
+def zero(b):
+    return not b.strip(b"\0")
+
+
+def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha):
+    """Profil v0 MINIMAL (revue GPT 7894791269, cas 1 à 3) : en-tête canonique,
+    pas de seconde charge, champs texte terminés et remplis de zéros,
+    extra_cmdline vide, longueur exacte et remplissages nuls."""
     b = read(path); bad = []
-    if len(b) < 608 or b[:8] != b"ANDROID!":
-        return ["boot.img : en-tête Android absent"]
-    ks, ka, rs, ra, ss, sa, ta, ps, hv = struct.unpack_from("<10I", b, 8)[:9]
+    if len(b) < 1632 or b[:8] != b"ANDROID!":
+        return ["boot.img : en-tête Android absent"], None
+    ks, ka, rs, ra, ss, sa, ta, ps, hv, osv = struct.unpack_from("<10I", b, 8)
     if hv != 0:
         bad.append("boot.img : version d'en-tête %d (seule la v0 est qualifiée)" % hv)
     if ps not in (2048, 4096) or not ks or not rs:
-        return bad + ["boot.img : page %d / tailles noyau %d ramdisk %d invalides" % (ps, ks, rs)]
-    hcmd = b[64:576].split(b"\0", 1)[0].decode("ascii", "replace")
+        return bad + ["boot.img : page %d / tailles noyau %d ramdisk %d invalides" % (ps, ks, rs)], None
+    if ss or sa:
+        bad.append("boot.img : seconde charge déclarée (second_size %d, second_addr 0x%x) — refusée" % (ss, sa))
+    name, cmdf, extra = b[48:64], b[64:576], b[608:1632]
+    for label, f in (("name", name), ("cmdline", cmdf)):
+        z = f.find(b"\0")
+        if z < 0 or not zero(f[z:]):
+            bad.append("boot.img : champ %s non terminé par des zéros (données cachées après NUL)" % label)
+    if not zero(extra):
+        bad.append("boot.img : extra_cmdline non vide (%r…) — refusé pour le profil minimal" % extra.rstrip(b"\0")[:40])
+    if not zero(b[1632:ps]):
+        bad.append("boot.img : remplissage de l'en-tête non nul")
     pages = lambda n: (n + ps - 1) // ps
-    k_off = ps; r_off = k_off + pages(ks) * ps
-    if r_off + rs > len(b):
-        return bad + ["boot.img tronqué"]
+    k_off = ps; r_off = k_off + pages(ks) * ps; end = r_off + pages(rs) * ps
+    if len(b) != end:
+        bad.append("boot.img : longueur %d ≠ %d attendue (octets en trop ou image tronquée)" % (len(b), end))
+    if end > len(b):
+        return bad, None
     kernel, ramdisk = b[k_off:k_off + ks], b[r_off:r_off + rs]
+    if not zero(b[k_off + ks:r_off]) or not zero(b[r_off + rs:end]):
+        bad.append("boot.img : remplissage non nul après le noyau ou le ramdisk")
+    hcmd = cmdf.split(b"\0", 1)[0].decode("ascii", "replace")
     if hcmd != cmdline:
         bad.append("boot.img : ligne de commande de l'en-tête « %s » ≠ --cmdline" % hcmd)
-    if hashlib.sha256(ramdisk).hexdigest() != ramdisk_sha:
+    sha = lambda x: hashlib.sha256(x).hexdigest()
+    if sha(ramdisk) != ramdisk_sha:
         bad.append("boot.img : ramdisk ≠ initramfs validé R10 (empreinte)")
-    emb = ikconfig_from_kernel(kernel)
+    if sha(kernel) != zimage_sha:
+        bad.append("boot.img : noyau ≠ zImage de la construction relue (empreinte)")
+    if bootimg_sha and sha(b) != bootimg_sha:
+        bad.append("boot.img : empreinte ≠ celle du manifeste (contrôle final avant flash)")
+    emb, why = ikconfig_from_kernel(kernel)
     if emb is None:
-        bad.append("boot.img : configuration embarquée (IKCONFIG) introuvable dans le noyau")
+        bad.append("boot.img : " + why)
     else:
         src = gzip.decompress(cfg_raw) if cfg_raw[:2] == b"\x1f\x8b" else cfg_raw
         if emb != src:
             bad.append("boot.img : configuration embarquée ≠ --config (le noyau flashé n'est pas celui contrôlé)")
-    return bad
+    man = {"bootimg_sha256": sha(b), "zimage_sha256": sha(kernel), "ramdisk_sha256": sha(ramdisk),
+           "config_sha256": sha(gzip.decompress(cfg_raw) if cfg_raw[:2] == b"\x1f\x8b" else cfg_raw), "cmdline": hcmd,
+           "page_size": ps, "header_version": hv}
+    return bad, man
 
 
 def main():
@@ -183,9 +248,11 @@ def main():
     ap.add_argument("--bootloader-extra", default="", help="paramètres ajoutés par le chargeur (/proc/cmdline effective)")
     ap.add_argument("--bootimg")
     ap.add_argument("--initramfs-sha256")
+    ap.add_argument("--zimage-sha256", help="empreinte du zImage produit par la construction relue")
+    ap.add_argument("--bootimg-sha256", help="contrôle FINAL : empreinte attendue de boot.img (manifeste)")
     a = ap.parse_args()
-    if bool(a.bootimg) != bool(a.initramfs_sha256):
-        print("--bootimg et --initramfs-sha256 vont ensemble"); sys.exit(2)
+    if bool(a.bootimg) != bool(a.initramfs_sha256) or bool(a.bootimg) != bool(a.zimage_sha256) or (a.bootimg_sha256 and not a.bootimg):
+        print("--bootimg exige --initramfs-sha256 et --zimage-sha256 (--bootimg-sha256 en contrôle final)"); sys.exit(2)
     cfg_raw = read(a.config)
     on, bad, _ = parse_config(cfg_raw)
     for s, v in sorted(on.items()):
@@ -204,15 +271,22 @@ def main():
     if a.bootloader_extra:
         eb, _ = check_cmdline(a.bootloader_extra, BOOTLOADER_ALLOWED, "ajout du chargeur")
         bad += eb
+    man = None
     if a.bootimg:
-        if not re.fullmatch(r"[0-9a-f]{64}", a.initramfs_sha256):
-            print("--initramfs-sha256 invalide"); sys.exit(2)
-        bad += check_bootimg(a.bootimg, cfg_raw, a.cmdline, a.initramfs_sha256)
+        for v in (a.initramfs_sha256, a.zimage_sha256) + ((a.bootimg_sha256,) if a.bootimg_sha256 else ()):
+            if not re.fullmatch(r"[0-9a-f]{64}", v):
+                print("empreinte invalide : %s" % v); sys.exit(2)
+        bb, man = check_bootimg(a.bootimg, cfg_raw, a.cmdline, a.initramfs_sha256, a.zimage_sha256, a.bootimg_sha256)
+        bad += bb
     if bad:
         stop(bad)
+    if man:
+        print("MANIFESTE " + json.dumps(man, sort_keys=True))
     print("pré-filtre OK : %d options canoniques, aucun symbole interdit, ligne « %s »%s"
-          % (len(on), a.cmdline, " ; boot.img : config embarquée, ramdisk et ligne identiques" if a.bootimg else ""))
-    print("RAPPEL : pré-filtre seulement — pas une preuve du code du noyau constructeur")
+          % (len(on), a.cmdline, " ; boot.img : profil v0 minimal, config embarquée, zImage, ramdisk et ligne identiques" if a.bootimg else ""))
+    print("RAPPEL : pré-filtre seulement — pas une preuve du code du noyau constructeur ; un IKCONFIG peut être forgé")
+    if a.bootimg and not a.bootimg_sha256:
+        print("NON FINAL : relancer avec --bootimg-sha256 (manifeste relu) juste avant flash ; un code 0 n'autorise rien seul")
 
 
 if __name__ == "__main__":
