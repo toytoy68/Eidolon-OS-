@@ -82,3 +82,10 @@ Aucun push, aucune commande serveur vers le microphone ou les actionneurs, aucun
 
 [Rapport et commande de reproduction](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-revue-hal-lot3.md) :
 `tests/hal_contract_review.c` est une suite de conformité hôte séparée (HAL sur une autre branche, fbdev simulé, pipe). Elle reproduit quatre incompatibilités du commit HAL 15f4f43. Elle doit passer avec la HAL corrigée avant qualification tactile sur tablette ; ne pas la confondre avec les tests autonomes du moteur.
+
+## Réseau natif EDL1 (lot indépendant)
+
+Voir [contrat v1, qualification et plan Raspberry Pi](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-client-reseau-natif.md). Le nouveau protocole binaire et le client C cohabitent avec l'ancien simulateur JSON v0 (qui reste loopback et non sécurisé).
+- `make test` : moteur, cœur réseau portable et tests relais Python, sans OpenSSL côté cœur.
+- `make tls-test` : banc **hôte** réel C ↔ relais Python sur TCP loopback et TLS 1.3 mutuel, CA et certificats privés temporaires ; nécessite Python 3, données de fuseaux, OpenSSL avec ses en-têtes et pkg-config.
+- `relay/pi_relay.py` est le futur relais lab du Pi ; aucune API métier, aucune capture, aucune installation système. Le backend OpenSSL est uniquement le backend de qualification hôte. Portage embarqué à qualifier avec Claude, pas de fallback non chiffré.
