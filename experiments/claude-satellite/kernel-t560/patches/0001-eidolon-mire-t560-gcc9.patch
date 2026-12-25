@@ -205,6 +205,55 @@ index 0c889f76..4ee3b220 100644
  	int minor = iminor(file_inode(file));
  	struct sprd_otp_device *otp = __sprd_otp_find(minor);
  	pr_debug("otp write to %d %u %d\n", (int)*f_pos, count,
+diff --git a/drivers/video/sprdfb/sprdfb_main.c b/drivers/video/sprdfb/sprdfb_main.c
+index 9d572f0d..6075eeb4 100644
+--- a/drivers/video/sprdfb/sprdfb_main.c
++++ b/drivers/video/sprdfb/sprdfb_main.c
+@@ -65,6 +65,7 @@ enum{
+ 
+ extern bool sprdfb_panel_get(struct sprdfb_device *dev);
+ extern int sprdfb_panel_probe(struct sprdfb_device *dev);
++extern bool sprdfb_readid_found_real;
+ extern void sprdfb_panel_remove(struct sprdfb_device *dev);
+ 
+ extern struct display_ctrl sprdfb_dispc_ctrl;
+@@ -689,6 +690,13 @@ static int sprdfb_probe(struct platform_device *pdev)
+ 			ret = -EIO;
+ 			goto cleanup;
+ 		}
++		/* Eidolon (SM-T560) : sans « lcd_id » du chargeur, le panneau trouvé par
++		 * lecture d'identifiant restait marqué factice : tout pan était ignoré et
++		 * le logo du chargeur restait affiché. Panneau réel → affichage actif. */
++		if (sprdfb_readid_found_real) {
++			printk(KERN_INFO "[LCD] eidolon: panneau detecte par identifiant, affichage actif\n");
++			lcd_is_dummy = 0;
++		}
+ 	}
+ 
+ 	ret = setup_fb_mem(dev, pdev);
+diff --git a/drivers/video/sprdfb/sprdfb_panel.c b/drivers/video/sprdfb/sprdfb_panel.c
+index 88b1b986..30f0a6f9 100644
+--- a/drivers/video/sprdfb/sprdfb_panel.c
++++ b/drivers/video/sprdfb/sprdfb_panel.c
+@@ -371,6 +371,10 @@ static struct panel_spec *adapt_panel_from_uboot(uint16_t dev_id)
+ 	return NULL;
+ }
+ 
++/* Eidolon (SM-T560) : vrai si la détection par lecture d'identifiant a trouvé un
++ * panneau RÉEL (pas le panneau factice) ; lu par sprdfb_main.c. */
++bool sprdfb_readid_found_real;
++
+ static struct panel_spec *adapt_panel_from_readid(struct sprdfb_device *dev)
+ {
+ 	struct panel_cfg *cfg;
+@@ -400,6 +404,7 @@ static struct panel_spec *adapt_panel_from_readid(struct sprdfb_device *dev)
+ 		if (id == cfg->lcd_id) {
+ 			pr_info("[LCD] %s, panel found (id:0x%x)\n",
+ 					__func__, cfg->lcd_id);
++			sprdfb_readid_found_real = true;
+ 			dev->panel->ops->panel_init(dev->panel);
+ 			panel_ready(dev);
+ 			if (dev->panel->ops->panel_set_start)
 diff --git a/include/linux/compiler-gcc9.h b/include/linux/compiler-gcc9.h
 new file mode 100644
 index 00000000..ded42996

@@ -52,14 +52,21 @@ FORBIDDEN = [  # symbole exact ou préfixe suivi de « _ »
     "KEXEC", "CMDLINE_FORCE", "CMDLINE_EXTEND",
 ]
 ALLOWED_EXCEPT = ("ATAGS", "ATAGS_PROC", "MODULES_USE_ELF_REL", "BLK_DEV_INITRD", "MDIO", "NET_VENDOR")
+# --allow-usb-acm (variante « -diag » de banc, SM-T560) : SEUL le gadget série ACM
+# est toléré, pour lire le journal noyau depuis le Pi. Toute autre fonction gadget
+# (stockage de masse, FunctionFS, Ethernet/RNDIS, composite Android, configfs…) reste
+# interdite, et la liste exacte des symboles USB_* gadget activés est imposée.
+USB_ACM_EXACT = {"USB_GADGET", "USB_GADGET_SPRD_DWC", "USB_SPRD_DWC", "USB_LIBCOMPOSITE", "USB_F_ACM",
+                 "USB_U_SERIAL", "USB_F_SERIAL", "USB_F_OBEX", "USB_G_SERIAL"}
 REQUIRED_Y = ["BLK_DEV_INITRD", "RD_GZIP", "DEVTMPFS", "PROC_FS", "SYSFS", "FB", "INPUT_EVDEV", "IKCONFIG", "KERNEL_GZIP"]
 LINE = re.compile(r'^CONFIG_([A-Za-z0-9_]+)=(y|m|-?[0-9]+|0x[0-9a-fA-F]+|"(?:[^"\\]|\\.)*")$')
 UNSET = re.compile(r"^# CONFIG_([A-Za-z0-9_]+) is not set$")
 CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeur)
     "ro": None, "rdinit": r"/init", "console": r"(tty[01]|ttyS[0-3],115200n8)", "quiet": None,
-    "loglevel": r"[0-7]", "panic": r"0", "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
+    "loglevel": r"[0-7]", "panic": r"(0|10)",   # 10 : redémarrage 10 s après une panique (signal visible au banc)
+    "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
     "sat.invert_x": None, "sat.invert_y": None, "sat.pressure_min": r"([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])",
-    "sat.demo_data": None, "sat.fbpan": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
+    "sat.demo_data": None, "sat.fbpan": None, "sat.diag": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
     "sat.fb": r"fb([0-9]|1[0-5])",
 }
 MULTI = {"console": 2}   # clés répétables (nombre maximal)
@@ -274,6 +281,8 @@ def main():
     ap.add_argument("--initramfs-sha256")
     ap.add_argument("--zimage-sha256", help="empreinte du zImage produit par la construction relue")
     ap.add_argument("--bootimg-sha256", help="contrôle FINAL : empreinte attendue de boot.img (manifeste)")
+    ap.add_argument("--allow-usb-acm", action="store_true",
+                    help="variante -diag : tolère le seul gadget série ACM (journal vers le Pi)")
     ap.add_argument("--profile", choices=("v0", "sprd"), default="v0",
                     help="v0 minimal (N5110…) ou sprd : v0 + dt.img SPRD (SM-T560)")
     a = ap.parse_args()
@@ -286,6 +295,10 @@ def main():
         # toléré UNIQUEMENT si SCSI lui-même est désactivé
         if s == "SCSI_MOD" and on.get("SCSI") not in ("y", "m"):
             continue
+        if a.allow_usb_acm and s in USB_ACM_EXACT:
+            if v != "y":
+                bad.append("CONFIG_%s=%s : gadget ACM intégré (=y) seulement" % (s, v))
+            continue
         if v in ("y", "m") and forbidden(s):
             bad.append("CONFIG_%s=%s interdit" % (s, v))
     for s in REQUIRED_Y:
@@ -293,6 +306,12 @@ def main():
             bad.append("CONFIG_%s=y exigé (%s)" % (s, on.get(s, "absent")))
     if on.get("INITRAMFS_SOURCE", '""') != '""':
         bad.append("CONFIG_INITRAMFS_SOURCE=%s : archive intégrée hors contrôle R10 (doit être vide)" % on["INITRAMFS_SOURCE"])
+    if a.allow_usb_acm:
+        gad = {s for s, v in on.items() if v in ("y", "m") and (s.startswith("USB_G_") or s.startswith("USB_F_")
+               or "GADGET" in s or s in USB_ACM_EXACT or s in ("USB_U_ETHER", "USB_CONFIGFS", "USB_DWC_OTG"))}
+        if gad != USB_ACM_EXACT:
+            bad.append("--allow-usb-acm : gadgets activés %s ≠ ensemble ACM exact (manquants %s)"
+                       % (sorted(gad - USB_ACM_EXACT), sorted(USB_ACM_EXACT - gad)))
     cb, count = check_cmdline(a.cmdline, CMD_ALLOWED, "ligne de l'image")
     bad += cb
     for k in ("ro", "rdinit"):

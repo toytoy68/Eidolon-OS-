@@ -18,7 +18,7 @@
  *   matériel le permet : ce point relève de la .config, pas de ce programme.
  *
  * Paramètres lus dans /proc/cmdline : sat.rotation=0|90|180|270, sat.swap_xy,
- * sat.invert_x, sat.invert_y, sat.pressure_min=N, sat.demo_data.
+ * sat.invert_x, sat.invert_y, sat.pressure_min=N, sat.demo_data, sat.fbpan, sat.diag.
  * Mode test hors PID 1 : sat-init --dry-run ROOT (aucun montage, aucun exec).
  */
 #define _GNU_SOURCE
@@ -59,6 +59,8 @@ static const char *path(const char *p) {
     return b[k];
 }
 
+#include "sat_diag.h"
+
 static void mount_virtual(void) {
     if (dry) { logf_("(essai) montages proc, sysfs, devtmpfs %s", "ignorés"); return; }
     mkdir("/proc", 0555); mkdir("/sys", 0555); mkdir("/dev", 0755);
@@ -67,7 +69,7 @@ static void mount_virtual(void) {
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL)) logf_("devtmpfs : %s (CONFIG_DEVTMPFS requis)", strerror(errno));
 }
 
-typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan; char touch[12]; char fb[8]; } Opts;
+typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan, diag; char touch[12]; char fb[8]; } Opts;
 static char g_fb[24] = "/dev/fb0";   /* sat.fb=fbN (0..15) ; défaut fb0 = fenêtre par défaut de s3cfb */
 static void parse_tok(Opts *o, const char *t) {
     if (!strncmp(t, "sat.rotation=", 13)) o->rotation = atoi(t + 13);
@@ -76,7 +78,8 @@ static void parse_tok(Opts *o, const char *t) {
     else if (!strcmp(t, "sat.invert_y")) o->invy = 1;
     else if (!strncmp(t, "sat.pressure_min=", 17)) o->pmin = atoi(t + 17);
     else if (!strcmp(t, "sat.demo_data")) o->demo = 1;
-    else if (!strcmp(t, "sat.fbpan")) o->fbpan = 1;   /* sprdfb (SM-T560) : affichage seulement après FBIOPAN_DISPLAY */
+    else if (!strcmp(t, "sat.fbpan")) o->fbpan = 1;
+    else if (!strcmp(t, "sat.diag")) o->diag = 1;     /* balises de rétroéclairage + journal USB (sat_diag.h) */   /* sprdfb (SM-T560) : affichage seulement après FBIOPAN_DISPLAY */
     else if (!strncmp(t, "sat.fb=fb", 9)) {   /* fb0..fb15, écriture canonique seulement */
         const char *d = t + 9; char *e; long v = strtol(d, &e, 10);
         if (*d >= '0' && *d <= '9' && !*e && v >= 0 && v <= 15 && (d[0] != '0' || !d[1])) snprintf(o->fb, sizeof o->fb, "fb%ld", v);
@@ -200,6 +203,7 @@ int main(int argc, char **argv) {
     g_fbpan = o.fbpan;
     if (o.fbpan) logf_("pan explicite après chaque image : %s", "oui (sat.fbpan)");
     logf_("framebuffer : %s", g_fb);
+    if (o.diag && !dry) diag_start(g_fb);
 
     char *probe[] = {"/bin/sat-probe", NULL};
     int r = run(probe);
