@@ -67,7 +67,7 @@ static void mount_virtual(void) {
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL)) logf_("devtmpfs : %s (CONFIG_DEVTMPFS requis)", strerror(errno));
 }
 
-typedef struct { int rotation, swap, invx, invy, pmin, demo; char touch[12]; char fb[8]; } Opts;
+typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan; char touch[12]; char fb[8]; } Opts;
 static char g_fb[24] = "/dev/fb0";   /* sat.fb=fbN (0..15) ; défaut fb0 = fenêtre par défaut de s3cfb */
 static void parse_tok(Opts *o, const char *t) {
     if (!strncmp(t, "sat.rotation=", 13)) o->rotation = atoi(t + 13);
@@ -76,6 +76,7 @@ static void parse_tok(Opts *o, const char *t) {
     else if (!strcmp(t, "sat.invert_y")) o->invy = 1;
     else if (!strncmp(t, "sat.pressure_min=", 17)) o->pmin = atoi(t + 17);
     else if (!strcmp(t, "sat.demo_data")) o->demo = 1;
+    else if (!strcmp(t, "sat.fbpan")) o->fbpan = 1;   /* sprdfb (SM-T560) : affichage seulement après FBIOPAN_DISPLAY */
     else if (!strncmp(t, "sat.fb=fb", 9)) {   /* fb0..fb15, écriture canonique seulement */
         const char *d = t + 9; char *e; long v = strtol(d, &e, 10);
         if (*d >= '0' && *d <= '9' && !*e && v >= 0 && v <= 15 && (d[0] != '0' || !d[1])) snprintf(o->fb, sizeof o->fb, "fb%ld", v);
@@ -140,6 +141,7 @@ static int run(char *const argv[]) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
 }
 
+static int g_fbpan;   /* sat.fbpan, copié depuis Opts pour la mire */
 static void fallback_pattern(int rotation) {
     SatFb fb; void *base; size_t len;
     if (dry) { logf_("(essai) mire de secours sur %s", g_fb); return; }
@@ -151,6 +153,8 @@ static void fallback_pattern(int rotation) {
         static const uint16_t bars[8] = {0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000};
         for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) buf[(size_t)y * w + x] = bars[x * 8 / w];
         sat_fb_blit(&fb, buf, w, h, w, (SatRect){0, 0, w, h});
+        /* sprdfb ignore le tout premier pan (SPRDFB_FRAMES_TO_SKIP = 1) : deux pans */
+        if (g_fbpan) for (int i = 0; i < 2; i++) if (sat_fbdev_pan(fd)) logf_("pan : %s", strerror(errno));
         free(buf);
         logf_("mire de secours affichée (%s)", "barres de couleur");
     }
@@ -193,6 +197,8 @@ int main(int argc, char **argv) {
     Opts o = {0};
     read_cmdline(&o);
     if (o.fb[0]) snprintf(g_fb, sizeof g_fb, "/dev/%s", o.fb);
+    g_fbpan = o.fbpan;
+    if (o.fbpan) logf_("pan explicite après chaque image : %s", "oui (sat.fbpan)");
     logf_("framebuffer : %s", g_fb);
 
     char *probe[] = {"/bin/sat-probe", NULL};
@@ -212,6 +218,7 @@ int main(int argc, char **argv) {
         if (o.invx) av[k++] = "--invert-x";
         if (o.invy) av[k++] = "--invert-y";
         if (o.demo) av[k++] = "--demo-data";
+        if (o.fbpan) av[k++] = "--fb-pan";
         av[k] = NULL;
         logf_("écran tactile : %s", touch);
         r = run(av);

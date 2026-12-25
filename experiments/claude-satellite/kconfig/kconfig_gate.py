@@ -59,7 +59,7 @@ CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeu
     "ro": None, "rdinit": r"/init", "console": r"(tty[01]|ttyS[0-3],115200n8)", "quiet": None,
     "loglevel": r"[0-7]", "panic": r"0", "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
     "sat.invert_x": None, "sat.invert_y": None, "sat.pressure_min": r"([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])",
-    "sat.demo_data": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
+    "sat.demo_data": None, "sat.fbpan": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
     "sat.fb": r"fb([0-9]|1[0-5])",
 }
 MULTI = {"console": 2}   # clés répétables (nombre maximal)
@@ -187,19 +187,34 @@ def zero(b):
     return not b.strip(b"\0")
 
 
-def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha):
+def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha, profile="v0"):
     """Profil v0 MINIMAL (revue GPT 7894791269, cas 1 à 3) : en-tête canonique,
     pas de seconde charge, champs texte terminés et remplis de zéros,
-    extra_cmdline vide, longueur exacte et remplissages nuls."""
+    extra_cmdline vide, longueur exacte et remplissages nuls.
+    Profil « sprd » (SM-T560, Spreadtrum) : identique, sauf que le mot d'en-tête
+    header_version porte dt_size (en-tête CAF) et qu'un dt.img SPRD suit le ramdisk ;
+    second_addr toléré à 0x00F00000 SEULEMENT si second_size = 0 ; dt.img contrôlé
+    entrée par entrée (sprd_dt.check_dtimg : bootargs de chaque DTB = --cmdline)."""
     b = read(path); bad = []
     if len(b) < 1632 or b[:8] != b"ANDROID!":
         return ["boot.img : en-tête Android absent"], None
     ks, ka, rs, ra, ss, sa, ta, ps, hv, osv = struct.unpack_from("<10I", b, 8)
-    if hv != 0:
+    dts = 0
+    if profile == "sprd":
+        dts, hv = hv, 0
+        if not dts:
+            bad.append("boot.img : profil sprd sans dt.img (dt_size nul)")
+        if osv:
+            bad.append("boot.img : mot suivant dt_size non nul (0x%x)" % osv)
+        # adresses du profil (device tree LineageOS gtelwifi, base 0) ; le chargeur
+        # sprd les ignore peut-être, mais toute autre valeur n'est pas qualifiée
+        if (ka, ra, ta) != (0x8000, 0x01000000, 0x100):
+            bad.append("boot.img : adresses noyau/ramdisk/étiquettes 0x%x/0x%x/0x%x ≠ profil sprd 0x8000/0x1000000/0x100" % (ka, ra, ta))
+    elif hv != 0:
         bad.append("boot.img : version d'en-tête %d (seule la v0 est qualifiée)" % hv)
     if ps not in (2048, 4096) or not ks or not rs:
         return bad + ["boot.img : page %d / tailles noyau %d ramdisk %d invalides" % (ps, ks, rs)], None
-    if ss or sa:
+    if ss or (sa and not (profile == "sprd" and sa == 0x00F00000)):
         bad.append("boot.img : seconde charge déclarée (second_size %d, second_addr 0x%x) — refusée" % (ss, sa))
     name, cmdf, extra = b[48:64], b[64:576], b[608:1632]
     for label, f in (("name", name), ("cmdline", cmdf)):
@@ -211,13 +226,14 @@ def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha):
     if not zero(b[1632:ps]):
         bad.append("boot.img : remplissage de l'en-tête non nul")
     pages = lambda n: (n + ps - 1) // ps
-    k_off = ps; r_off = k_off + pages(ks) * ps; end = r_off + pages(rs) * ps
+    k_off = ps; r_off = k_off + pages(ks) * ps; d_off = r_off + pages(rs) * ps; end = d_off + pages(dts) * ps
     if len(b) != end:
         bad.append("boot.img : longueur %d ≠ %d attendue (octets en trop ou image tronquée)" % (len(b), end))
     if end > len(b):
         return bad, None
     kernel, ramdisk = b[k_off:k_off + ks], b[r_off:r_off + rs]
-    if not zero(b[k_off + ks:r_off]) or not zero(b[r_off + rs:end]):
+    dt = b[d_off:d_off + dts]
+    if not zero(b[k_off + ks:r_off]) or not zero(b[r_off + rs:d_off]) or not zero(b[d_off + dts:end]):
         bad.append("boot.img : remplissage non nul après le noyau ou le ramdisk")
     hcmd = cmdf.split(b"\0", 1)[0].decode("ascii", "replace")
     if hcmd != cmdline:
@@ -229,6 +245,12 @@ def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha):
         bad.append("boot.img : noyau ≠ zImage de la construction relue (empreinte)")
     if bootimg_sha and sha(b) != bootimg_sha:
         bad.append("boot.img : empreinte ≠ celle du manifeste (contrôle final avant flash)")
+    dtinfo = {}
+    if profile == "sprd":
+        sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__))); import sprd_dt
+        db, dtinfo = sprd_dt.check_dtimg(dt, cmdline, ps)
+        bad += ["boot.img : " + x for x in db]
+        dtinfo = dict(dtinfo or {}, dt_sha256=sha(dt), dt_size=dts)
     emb, why = ikconfig_from_kernel(kernel)
     if emb is None:
         bad.append("boot.img : " + why)
@@ -238,7 +260,8 @@ def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha):
             bad.append("boot.img : configuration embarquée ≠ --config (le noyau flashé n'est pas celui contrôlé)")
     man = {"bootimg_sha256": sha(b), "zimage_sha256": sha(kernel), "ramdisk_sha256": sha(ramdisk),
            "config_sha256": sha(gzip.decompress(cfg_raw) if cfg_raw[:2] == b"\x1f\x8b" else cfg_raw), "cmdline": hcmd,
-           "page_size": ps, "header_version": hv}
+           "page_size": ps, "header_version": hv, "profile": profile}
+    man.update(dtinfo)
     return bad, man
 
 
@@ -251,6 +274,8 @@ def main():
     ap.add_argument("--initramfs-sha256")
     ap.add_argument("--zimage-sha256", help="empreinte du zImage produit par la construction relue")
     ap.add_argument("--bootimg-sha256", help="contrôle FINAL : empreinte attendue de boot.img (manifeste)")
+    ap.add_argument("--profile", choices=("v0", "sprd"), default="v0",
+                    help="v0 minimal (N5110…) ou sprd : v0 + dt.img SPRD (SM-T560)")
     a = ap.parse_args()
     if bool(a.bootimg) != bool(a.initramfs_sha256) or bool(a.bootimg) != bool(a.zimage_sha256) or (a.bootimg_sha256 and not a.bootimg):
         print("--bootimg exige --initramfs-sha256 et --zimage-sha256 (--bootimg-sha256 en contrôle final)"); sys.exit(2)
@@ -281,14 +306,16 @@ def main():
         for v in (a.initramfs_sha256, a.zimage_sha256) + ((a.bootimg_sha256,) if a.bootimg_sha256 else ()):
             if not re.fullmatch(r"[0-9a-f]{64}", v):
                 print("empreinte invalide : %s" % v); sys.exit(2)
-        bb, man = check_bootimg(a.bootimg, cfg_raw, a.cmdline, a.initramfs_sha256, a.zimage_sha256, a.bootimg_sha256)
+        bb, man = check_bootimg(a.bootimg, cfg_raw, a.cmdline, a.initramfs_sha256, a.zimage_sha256, a.bootimg_sha256, a.profile)
         bad += bb
+    if a.profile != "v0" and not a.bootimg:
+        print("--profile sprd n'a de sens qu'avec --bootimg"); sys.exit(2)
     if bad:
         stop(bad)
     if man:
         print("MANIFESTE " + json.dumps(man, sort_keys=True))
     print("pré-filtre OK : %d options canoniques, aucun symbole interdit, ligne « %s »%s"
-          % (len(on), a.cmdline, " ; boot.img : profil v0 minimal, config embarquée, zImage, ramdisk et ligne identiques" if a.bootimg else ""))
+          % (len(on), a.cmdline, " ; boot.img : profil %s, config embarquée, zImage, ramdisk et ligne identiques" % ("v0 minimal" if a.profile == "v0" else "sprd (v0 + dt.img contrôlé)") if a.bootimg else ""))
     print("RAPPEL : pré-filtre seulement — pas une preuve du code du noyau constructeur ; un IKCONFIG peut être forgé")
     if a.bootimg and not a.bootimg_sha256:
         print("NON FINAL : relancer avec --bootimg-sha256 (manifeste relu) juste avant flash ; un code 0 n'autorise rien seul")

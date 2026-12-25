@@ -5,6 +5,11 @@
 /* Ouvre /dev/fbN, lit sa géométrie et la projette en mémoire (*map_base, *map_len
  * pour munmap). Retourne fd ou -1. */
 int sat_fbdev_open(const char *path, int rotation, SatFb *fb, void **map_base, size_t *map_len);
+/* Demande au pilote d'afficher la page déjà visible (FBIOPAN_DISPLAY, même
+ * xoffset/yoffset) : nécessaire sur les pilotes qui ne relisent la mémoire qu'à
+ * un « pan » (sprdfb, SM-T560 : sinon le logo du chargeur reste affiché). Ne
+ * change jamais de page. Retourne 0 ou -1 (errno). */
+int sat_fbdev_pan(int fd);
 /* Libère la projection obtenue par sat_fbdev_open et ferme le descripteur. */
 void sat_fbdev_close(int fd, void *map_base, size_t map_len);
 /* Ouvre /dev/input/eventN en lecture seule non bloquante et remplit les plages

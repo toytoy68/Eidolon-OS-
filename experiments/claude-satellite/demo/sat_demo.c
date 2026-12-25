@@ -9,6 +9,7 @@
  *   sat-demo --fb /dev/fb0 --input /dev/input/eventN [--rotation 0|90|180|270]
  *            [--swap-xy] [--invert-x] [--invert-y] [--pressure-min P]
  *            [--clock "AAAA-MM-JJ HH:MM:SS"] [--demo-data] [--seconds S]
+ *            [--fb-pan]   (FBIOPAN_DISPLAY de la page visible après chaque image ; sprdfb)
  * Mode simulation (hôte ou QEMU, aucun /dev) :
  *   sat-demo --sim-fb LxH:BPP:ROT --events FICHIER --out IMAGE.ppm [mêmes options]
  *     FICHIER = suite brute de struct input_event, rejouée à 20 ms d'écart.
@@ -77,7 +78,7 @@ static void stats_print(const Stats *s, const char *when) {
 
 int main(int argc, char **argv) {
     const char *fb_path = NULL, *in_path = NULL, *sim = NULL, *events = NULL, *out = NULL, *clk = NULL;
-    int rotation = 0, demo = 0, seconds = 0;
+    int rotation = 0, demo = 0, seconds = 0, fbpan = 0, pan_warned = 0;
     SatCalib cal; memset(&cal, 0, sizeof cal); cal.move_threshold = 2;
 #ifdef SAT_DEMO_NET
     SatNetCfg ncfg; memset(&ncfg, 0, sizeof ncfg); ncfg.worker = "/bin/sat-netd"; ncfg.setup_ms = 20000;
@@ -106,6 +107,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--invert-x")) cal.invert_x = 1;
         else if (!strcmp(a, "--invert-y")) cal.invert_y = 1;
         else if (!strcmp(a, "--demo-data")) demo = 1;
+        else if (!strcmp(a, "--fb-pan")) fbpan = 1;
 #ifdef SAT_DEMO_NET
         else if (!strcmp(a, "--net") && i + 7 < argc) {   /* IPv4 PORT NOM CA CERT CLÉ SPKI */
             net = 1; ncfg.ip = argv[++i]; ncfg.port = argv[++i]; ncfg.name = argv[++i];
@@ -124,6 +126,7 @@ int main(int argc, char **argv) {
     /* --sim-fb + --input FIFO : banc « temps réel » (poll, perte du périphérique)
      * sans ioctl evdev ; --sim-fb + --events + --out : rejeu déterministe. */
     int live_sim = simulate && in_path;
+    if (simulate && fbpan) return usage();   /* pan : vrai framebuffer seulement */
     if (simulate ? fb_path || (live_sim ? events != NULL : !(events && out)) : !(fb_path && in_path)) return usage();
 #ifdef SAT_DEMO_NET
     /* réseau : boucle temps réel seulement, jamais avec des données synthétiques */
@@ -342,6 +345,7 @@ int main(int argc, char **argv) {
             if (panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) { fprintf(stderr, "rendu refusé\n"); return 1; }
             uint64_t b = mono_us();
             sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
+            if (fbpan && fbfd >= 0 && sat_fbdev_pan(fbfd) && !pan_warned) { fprintf(stderr, "[sat-demo] pan refusé : %s\n", strerror(errno)); pan_warned = 1; }
             uint64_t c = mono_us();
             stx.n++; stx.draw_us += b - a; stx.blit_us += c - b;
             if (b - a > stx.draw_max) stx.draw_max = b - a;
@@ -362,6 +366,7 @@ int main(int argc, char **argv) {
          * dernière image sans appui, avant de rendre la main à sat-init (mire) */
         panel_cancel(&st); panel_tick(&st, now);
         if (!panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
+        if (fbpan && fbfd >= 0) (void)sat_fbdev_pan(fbfd);
     }
     stats_print(&stx, "fin");
     if (it_n) fprintf(stderr, "[sat-demo] boucle UI : %llu itérations, travail moyen %.2f ms, max %.2f ms, >50 ms : %llu, retard de réveil max %.2f ms\n",

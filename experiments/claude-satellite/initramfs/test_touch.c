@@ -35,6 +35,11 @@ int main(void) {
     const char *fok[] = {"sat.fb=fb0", "sat.fb=fb3", "sat.fb=fb15"}, *fko[] = {"sat.fb=fb16", "sat.fb=fb03", "sat.fb=fb", "sat.fb=../mem", "sat.fb=fb1x"};
     for (unsigned i = 0; i < 3; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", fok[i]); parse_tok(&o, b); assert(o.fb[0]); }
     for (unsigned i = 0; i < 5; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", fko[i]); parse_tok(&o, b); assert(!o.fb[0]); }
-    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110 + 9 options sat.touch + 8 options sat.fb, OK");
+    /* sat.fbpan (SM-T560, sprdfb) : jeton exact seulement */
+    { Opts o; memset(&o, 0, sizeof o); char b[] = "sat.fbpan"; parse_tok(&o, b); assert(o.fbpan == 1); }
+    const char *pko[] = {"sat.fbpan=1", "sat.fbpanx", "sat.fbpa", "sat.fbpan=0"};
+    for (unsigned i = 0; i < 4; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", pko[i]); parse_tok(&o, b); assert(!o.fbpan); }
+    /* SM-T560 (sonde du 25/12) : sec_touchscreen MT B direct 5 slots = même profil que ts ; touches seules ignorées */
+    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110/SM-T560 + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan, OK");
     return 0;
 }

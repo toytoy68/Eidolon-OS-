@@ -9,6 +9,10 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 SRC="$HERE/sat_hal.c $HERE/sat_hal_linux.c $HERE/test_hal.c"
 CF="-O2 -std=c99 -Wall -Wextra -Wpedantic -Werror"
 cc $CF -fsanitize=address,undefined -fno-sanitize-recover=all $SRC -o "$W/host"
+cc $CF -fsanitize=address,undefined -fno-sanitize-recover=all -Wl,--wrap=ioctl "$HERE/sat_hal_linux.c" "$HERE/sat_hal.c" "$HERE/test_pan.c" -o "$W/pan"
+cc $CF -fsanitize=address,undefined -fno-sanitize-recover=all "$HERE/sat_hal.c" "$HERE/test_t560.c" -o "$W/t560"
+"$W/t560" | tail -1
+"$W/pan"
 "$W/host"
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 [ -n "$H5" ] || { echo "MANIFEST.txt introuvable" >&2; exit 1; }

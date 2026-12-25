@@ -48,6 +48,13 @@ int sat_fbdev_open(const char *path, int rotation, SatFb *fb, void **map_base, s
     return fd;
 }
 
+int sat_fbdev_pan(int fd) {
+    struct fb_var_screeninfo v;
+    if (ioctl(fd, FBIOGET_VSCREENINFO, &v)) return -1;
+    /* même page : aucune bascule de tampon, seulement le rafraîchissement */
+    return ioctl(fd, FBIOPAN_DISPLAY, &v) ? -1 : 0;
+}
+
 void sat_fbdev_close(int fd, void *map_base, size_t map_len) {
     if (map_base) munmap(map_base, map_len);
     if (fd >= 0) close(fd);
