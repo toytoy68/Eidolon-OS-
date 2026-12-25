@@ -59,6 +59,8 @@ elif op == "hidden":  b[d + 2047] = 1          # octet caché dans le remplissag
 elif op == "tail":    o, n = struct.unpack_from("<2I", b, d + 12 + 12); b[d + o + n - 1] = 1   # fin du remplissage du 1er DTB
 elif op == "bootargs":
     i = b.find(b"console=tty0 ro rdinit=/init", d); b[i + 8] = ord("1")      # tty0 → tty1 dans un DTB
+elif op == "initrd":
+    i = b.find(struct.pack(">I", 0x85500000 + 4096), d); b[i + 3] ^= 0x10     # fin d'initrd ≠ taille du ramdisk
 elif op == "after":   b += b"\0" * ps
 elif op == "pad":     b[d - 1] = 7            # remplissage entre ramdisk et dt.img
 open(sys.argv[2], "wb").write(bytes(b))
@@ -70,7 +72,7 @@ t 0 "contrôle final avec l'empreinte du manifeste" ok.img --profile sprd --boot
 t 1 "contrôle final : empreinte différente" ok.img --profile sprd --bootimg-sha256 "$(printf '%064d' 0)"
 for m in dtsize0:"dt_size nul" osv:"mot suivant dt_size non nul" second:"seconde charge" raddr:"adresse du ramdisk hors profil" saddr:"second_addr inattendu" \
          magic:"magique QCDT au lieu de SPRD" version:"version dt.img 2" chip:"puce ≠ 8830" duprev:"révision en double" \
-         hidden:"octet caché dans la table" tail:"octet non nul après un DTB" bootargs:"bootargs d'un DTB ≠ ligne" \
+         hidden:"octet caché dans la table" tail:"octet non nul après un DTB" bootargs:"bootargs d'un DTB ≠ ligne" initrd:"linux,initrd-end ≠ taille exacte du ramdisk" \
          after:"page en trop après dt.img" pad:"remplissage non nul avant dt.img"; do
   op=${m%%:*}; desc=${m#*:}; mut "$op.img" "$op"; t 1 "$desc" "$op.img" --profile sprd
 done

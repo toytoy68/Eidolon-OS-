@@ -66,7 +66,11 @@ CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeu
     "loglevel": r"[0-7]", "panic": r"(0|10)",   # 10 : redémarrage 10 s après une panique (signal visible au banc)
     "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
     "sat.invert_x": None, "sat.invert_y": None, "sat.pressure_min": r"([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])",
-    "sat.demo_data": None, "sat.fbpan": None, "sat.diag": None, "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
+    "sat.demo_data": None, "sat.fbpan": None, "sat.diag": None,
+    # SM-T560, valeurs relevées dans le journal stock (non identifiantes) : tampon de
+    # journal persistant Samsung (lisible ensuite par /proc/last_kmsg sous Android) et
+    # panneau / logo, au cas où le chargeur ne fusionnerait pas sa ligne avec la nôtre
+    "sec_log": r"0xffe00@0x86b00000", "lcd_id": r"ID[0-9A-F]{6}", "lcd_base": r"[0-9a-f]{8}", "sat.touch": r"event([0-9]|[12][0-9]|3[01])",
     "sat.fb": r"fb([0-9]|1[0-5])",
 }
 MULTI = {"console": 2}   # clés répétables (nombre maximal)
@@ -255,7 +259,7 @@ def check_bootimg(path, cfg_raw, cmdline, ramdisk_sha, zimage_sha, bootimg_sha, 
     dtinfo = {}
     if profile == "sprd":
         sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__))); import sprd_dt
-        db, dtinfo = sprd_dt.check_dtimg(dt, cmdline, ps)
+        db, dtinfo = sprd_dt.check_dtimg(dt, cmdline, ps, rs)
         bad += ["boot.img : " + x for x in db]
         dtinfo = dict(dtinfo or {}, dt_sha256=sha(dt), dt_size=dts)
     emb, why = ikconfig_from_kernel(kernel)

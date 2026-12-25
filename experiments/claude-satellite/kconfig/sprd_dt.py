@@ -120,17 +120,33 @@ def fdt_build(hdr, rsv, toks):
     return head + b"\0" * (orsv - 40) + rs + st + strings
 
 
-def set_bootargs(dtb, cmdline):
-    """Remplace (ou crée) /chosen/bootargs ; ne touche à rien d'autre."""
+INITRD_BASE = 0x85500000   # adresse de chargement du ramdisk par le chargeur (journal stock : initrd=0x85500000,…)
+
+
+def set_bootargs(dtb, cmdline, ramdisk_len=None):
+    """Remplace (ou crée) /chosen/bootargs ; avec ramdisk_len, fixe aussi
+    linux,initrd-start/end = INITRD_BASE / INITRD_BASE + taille EXACTE du ramdisk
+    (la valeur d'usine du dts, 0x855a3212, ferait lire des octets au-delà de notre
+    archive : « junk in compressed archive » puis rootfs vidé). Rien d'autre."""
     hdr, rsv, toks = fdt_parse(dtb)
     val = cmdline.encode("ascii") + b"\0"
+    if ramdisk_len is not None:
+        ini = {"linux,initrd-start": struct.pack(">I", INITRD_BASE),
+               "linux,initrd-end": struct.pack(">I", INITRD_BASE + ramdisk_len)}
+        seen = set()
     out, path, done, in_chosen = [], [], False, False
     for t in toks:
         if t[0] == BEGIN:
             path.append(t[1]); in_chosen = path == ["", "chosen"]
         if t[0] == PROP and in_chosen and t[1] == "bootargs":
             t = (PROP, "bootargs", val); done = True
+        if ramdisk_len is not None and t[0] == PROP and in_chosen and t[1] in ini:
+            t = (PROP, t[1], ini[t[1]]); seen.add(t[1])
         if t[0] == END:
+            if in_chosen and ramdisk_len is not None:
+                for k in ("linux,initrd-start", "linux,initrd-end"):
+                    if k not in seen:
+                        out.append((PROP, k, ini[k])); seen.add(k)
             if in_chosen and not done:
                 out.append((PROP, "bootargs", val)); done = True
             path.pop(); in_chosen = path == ["", "chosen"]
@@ -167,7 +183,7 @@ def build_dtimg(dtbs, page=2048):
     return hdr + b"\0" * (first - len(hdr)) + blobs
 
 
-def check_dtimg(b, cmdline, page=2048):
+def check_dtimg(b, cmdline, page=2048, ramdisk_len=None):
     """Contrôle strict ; renvoie (liste d'anomalies, résumé)."""
     bad = []
     if len(b) < 16 or b[:4] != b"SPRD":
@@ -203,6 +219,13 @@ def check_dtimg(b, cmdline, page=2048):
             if ba != cmdline.encode("ascii") + b"\0":
                 bad.append("dt.img : entrée %d /chosen/bootargs « %s » ≠ ligne contrôlée"
                            % (i, ba.rstrip(b"\0").decode("ascii", "replace")))
+            if ramdisk_len is not None:
+                ch = props.get("/chosen", {})
+                st, en = ch.get("linux,initrd-start"), ch.get("linux,initrd-end")
+                want = (struct.pack(">I", INITRD_BASE), struct.pack(">I", INITRD_BASE + ramdisk_len))
+                if (st, en) != want:
+                    bad.append("dt.img : entrée %d linux,initrd-start/end ≠ 0x%x / 0x%x (taille exacte du ramdisk)"
+                               % (i, INITRD_BASE, INITRD_BASE + ramdisk_len))
         except FdtError as e:
             bad.append("dt.img : entrée %d : %s" % (i, e))
         revs.append(rev); off += size

@@ -28,7 +28,7 @@ PAGE, BASE = 2048, 0
 if len(cmd) >= 512 or not cmd.isascii():
     sys.exit("ligne de commande invalide")
 kernel, ramdisk = open(z, "rb").read(), open(rd, "rb").read()
-dtbs = [sprd_dt.set_bootargs(open(p, "rb").read(), cmd) for p in dtb_paths]
+dtbs = [sprd_dt.set_bootargs(open(p, "rb").read(), cmd, len(ramdisk)) for p in dtb_paths]
 revs = [sprd_dt.sc_id(d)[1] for d in dtbs]
 if len(set(revs)) != len(revs):
     sys.exit("révisions de carte en double : %s" % revs)
