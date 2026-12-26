@@ -42,3 +42,17 @@ build/bench-pet: tools/bench_pet.c ui/panel.c ui/panel.h ui/font_data.h ui/font_
 	$(CC) $(CFLAGS) ui/panel.c tools/bench_pet.c -o $@
 pet-bench: build/bench-pet
 	./build/bench-pet
+
+# Optional Linux KMS lab backend. Requires exported kernel DRM UAPI headers
+# (e.g. /usr/include/drm on Debian), no libdrm userspace runtime.
+DRM_CFLAGS ?= -isystem /usr/include/drm
+KMS_SRC = drm/panel_kms.c ui/panel.c
+KMS_HEADERS = drm/panel_kms.h ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h
+.PHONY: kms-test kms-lab
+build/test-kms: tests/test_kms.c $(KMS_SRC) $(KMS_HEADERS) | build
+	$(CC) $(CFLAGS) $(DRM_CFLAGS) tests/test_kms.c $(KMS_SRC) -o $@
+build/kms-demo: drm/kms_demo.c $(KMS_SRC) $(KMS_HEADERS) | build
+	$(CC) $(CFLAGS) $(DRM_CFLAGS) drm/kms_demo.c $(KMS_SRC) -o $@
+kms-test: build/test-kms
+	./build/test-kms
+kms-lab: build/kms-demo
