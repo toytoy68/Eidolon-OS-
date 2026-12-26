@@ -481,8 +481,8 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
        }
     }
     for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);s->page=(PanelPage)i;panel_cancel(s);return;}
-    if(s->page==PANEL_VOICE && s->chat_phase!=CHAT_BUSY && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000){
-       s->pressing=1;s->press_deadline_ms=now_ms+15000;
+    if(s->page==PANEL_VOICE && s->chat_phase!=CHAT_BUSY && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000&&s->ptt_generation<UINT64_MAX){
+       ++s->ptt_generation;s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
 }
 static void header(PanelSurface s,const PanelState*st){
