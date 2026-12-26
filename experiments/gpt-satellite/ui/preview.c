@@ -11,7 +11,7 @@ static int number(const char*s,int lo,int hi,int*out){
 int main(int argc,char**argv){
     if(argc<11||argc>16){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT [ROOM [MASK [SAMPLE [PET]]]]]\n",argv[0]);return 2;}
     int w,h,p,online,has,solar,house,batt,alerts,age;
-    if(number(argv[1],800,1280,&w)||number(argv[2],480,800,&h)||number(argv[3],0,6,&p)||
+    if(number(argv[1],800,1280,&w)||number(argv[2],480,800,&h)||number(argv[3],0,PANEL_SCREEN_SETTINGS,&p)||
        number(argv[4],0,1,&online)||number(argv[5],0,1,&has)||number(argv[6],0,99999,&solar)||
        number(argv[7],0,99999,&house)||number(argv[8],0,100,&batt)||number(argv[9],0,99,&alerts)||
        number(argv[10],0,86400000,&age)||!((w==800&&h==480)||(w==1280&&h==800)))return 2;
