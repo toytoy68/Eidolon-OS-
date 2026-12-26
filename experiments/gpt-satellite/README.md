@@ -166,3 +166,11 @@ utilisent exclusivement un faux DRM. La démo réelle est réservée à une cart
 DRM inactive et dédiée, après qualification et autorisation ; elle n'est
 ni lancée par les tests ni incluse dans l'image RAM. Elle affiche hors réseau
 et sans capture. Voir [rapport, limites et intégration HAL](../../docs/interface-multimedia-eidolon/gpt/2026-12-26-drm-kms.md).
+
+## Politique de rétroéclairage et veille (optionnelle)
+
+`make power-test` vérifie la politique par pièce, dim/veille/réveil
+tactile consommé, les trames fraîches après réveil et le backend sysfs
+avec un faux pilote. L'intégration de laboratoire dans KMS est facultative
+et sans tactile réel, pas une image de démarrage. La veille ne suspend
+ni la tablette ni le réseau. Voir [rapport écran et raccordement HAL](../../docs/interface-multimedia-eidolon/gpt/2026-12-26-veille-retroeclairage.md).
