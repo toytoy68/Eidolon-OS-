@@ -185,3 +185,13 @@ le backend optionnel `prefs/` encode les choix locaux en 64 octets.
 un répertoire privé temporaire. Pas d'écriture matérielle, ni chemin de
 stockage implicite. Ne pas lier ce backend dans l'image RAM de diagnostic ;
 le futur programme persistant doit isoler le travail disque de la boucle UI.
+
+### Audio natif (lot A1)
+
+`make audio-test` : politique locale PTT/lecture et PCM ALSA simulé en
+16 kHz mono S16_LE (blocs de 20 ms), sans libasound. Aucun périphérique
+réel ouvert par les tests, pas de stockage audio. Désactivé par défaut ;
+les modules worker-side `audio/` ne sont pas reliés à sat-demo ni au
+réseau PCM réel. Ne pas les lier à la première image RAM. Le contrat
+appelle une supervision indépendante et une liaison audio authentifiée
+dans un lot suivant. Voir le rapport GPT 2026-12-27.
