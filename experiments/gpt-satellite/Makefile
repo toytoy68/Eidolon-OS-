@@ -8,7 +8,7 @@ build/panel-preview: ui/preview.c ui/panel.c ui/panel.h ui/font_data.h ui/font_c
 	$(CC) $(CFLAGS) ui/panel.c ui/preview.c -o $@
 build/test-panel: tests/test_panel.c ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
 	$(CC) $(CFLAGS) ui/panel.c tests/test_panel.c -o $@
-test: all build/test-panel build/test-sat-net prefs-test
+test: all build/test-panel build/test-sat-net prefs-test audio-test
 	./build/test-panel
 	./build/test-sat-net
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v
@@ -76,3 +76,16 @@ build/test-prefs: tests/test_prefs.c $(PREFS_SRC) $(PREFS_HEADERS) $(POWER_SRC) 
 	$(CC) $(CFLAGS) tests/test_prefs.c $(PREFS_SRC) $(POWER_SRC) ui/panel.c -o $@
 prefs-test: build/test-prefs
 	./build/test-prefs
+
+# Optional native audio: simulated PCM only, no microphone or speaker opened.
+AUDIO_SRC = audio/panel_audio.c audio/panel_pcm_linux.c
+AUDIO_HEADERS = audio/panel_audio.h audio/panel_pcm_linux.h
+AUDIO_COMMON = net/sat_net.c ui/panel.c
+.PHONY: audio-test
+build/test-audio: tests/test_audio.c $(AUDIO_SRC) $(AUDIO_HEADERS) $(AUDIO_COMMON) power/panel_power.c power/panel_power.h net/sat_net.h ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
+	$(CC) $(CFLAGS) tests/test_audio.c $(AUDIO_SRC) $(AUDIO_COMMON) power/panel_power.c -o $@
+build/test-pcm-linux: tests/test_pcm_linux.c audio/panel_pcm_linux.c $(AUDIO_HEADERS) | build
+	$(CC) $(CFLAGS) tests/test_pcm_linux.c audio/panel_pcm_linux.c -Wl,--wrap=open,--wrap=fstat,--wrap=ioctl,--wrap=close -o $@
+audio-test: build/test-audio build/test-pcm-linux
+	./build/test-audio
+	./build/test-pcm-linux
