@@ -93,6 +93,15 @@ PanelRect panel_nav_rect(int w,int h,int i){
     return physical(w,h,(PanelRect){20+slot*154,411,144,50});
 }
 PanelRect panel_edit_rect(int w,int h){return physical(w,h,(PanelRect){618,75,162,36});}
+PanelRect panel_screen_settings_rect(int w,int h){return physical(w,h,(PanelRect){542,365,238,29});}
+PanelRect panel_screen_back_rect(int w,int h){return physical(w,h,(PanelRect){618,75,162,36});}
+PanelRect panel_screen_always_rect(int w,int h){return physical(w,h,(PanelRect){390,365,200,29});}
+PanelRect panel_screen_save_rect(int w,int h){return physical(w,h,(PanelRect){600,365,180,29});}
+PanelRect panel_screen_adjust_rect(int w,int h,int control,int increment){
+    if(control<0||control>=SCREEN_CONTROL_COUNT||(increment!=0&&increment!=1))return (PanelRect){0,0,0,0};
+    int x=control<2?20:410,y=control%2?282:194;
+    return physical(w,h,(PanelRect){x+(increment?310:12),y+34,48,40});
+}
 PanelRect panel_pet_toggle_rect(int w,int h){return physical(w,h,(PanelRect){394,75,206,36});}
 PanelRect panel_room_rect(int w,int h,int i){
     if(i<0||i>=ROOM_COUNT)return (PanelRect){0,0,0,0};
@@ -280,21 +289,43 @@ static void pet_cancel_greet(PanelState*s){
     if(s->pet_pause_ms>=remaining)s->pet_pause_ms-=remaining;
     s->pet_greet_until=0;
 }
+static void prefs_changed(PanelState*s){
+    s->prefs_dirty=1;
+    if(s->prefs_status!=PREFS_RAM)s->prefs_status=PREFS_PENDING;
+}
+void panel_request_prefs_save(PanelState*s){
+    if(s&&s->prefs_status!=PREFS_RAM)s->prefs_save_requested=1;
+}
+int panel_screen_prefs_valid(PanelPowerPrefs p){
+    return p.active_pct>=1&&p.active_pct<=100&&p.dim_pct>=1&&p.dim_pct<=p.active_pct&&
+           p.dim_ms<=86400000u&&p.off_ms<=86400000u&&
+           (!p.dim_ms||!p.off_ms||p.dim_ms<p.off_ms);
+}
+int panel_set_screen(PanelState*s,int room,PanelPowerPrefs p){
+    if(!s||room<0||room>=ROOM_COUNT||!panel_screen_prefs_valid(p))return -1;
+    PanelPowerPrefs a=s->screen[room];
+    if(a.active_pct!=p.active_pct||a.dim_pct!=p.dim_pct||a.dim_ms!=p.dim_ms||a.off_ms!=p.off_ms){
+        s->screen[room]=p;prefs_changed(s);
+    }
+    return 0;
+}
 int panel_set_pet(PanelState*s,int room,int enabled){
     if(!s||room<0||room>=ROOM_COUNT||(enabled!=0&&enabled!=1))return -1;
+    unsigned before=s->pet_rooms;
     if(enabled)s->pet_rooms|=1u<<room;
     else s->pet_rooms&=~(1u<<room);
+    if(s->pet_rooms!=before)prefs_changed(s);
     if(room==(int)s->room)pet_cancel_greet(s);
     return 0;
 }
 int panel_set_room(PanelState*s,int room){
-    if(room<0||room>=ROOM_COUNT)return -1;
-    if((int)s->room!=room)pet_cancel_greet(s);
+    if(!s||room<0||room>=ROOM_COUNT)return -1;
+    if((int)s->room!=room){pet_cancel_greet(s);prefs_changed(s);}
     s->room=(PanelRoom)room;return 0;
 }
 int panel_set_widgets(PanelState*s,int room,unsigned mask){
-    if(room<0||room>=ROOM_COUNT||mask>>W_COUNT||count_bits(mask)>4)return -1;
-    s->widgets[room]=mask;return 0;
+    if(!s||room<0||room>=ROOM_COUNT||mask>>W_COUNT||count_bits(mask)>4)return -1;
+    if(s->widgets[room]!=mask){s->widgets[room]=mask;prefs_changed(s);}return 0;
 }
 static int month_days(int y,int m){
     static const int days[]={31,28,31,30,31,30,31,31,30,31,30,31};
@@ -319,6 +350,10 @@ int panel_room_snapshot(PanelState*s,int room,int temp,int humidity){
 void panel_init(PanelState*s,int voice){
     memset(s,0,sizeof *s);s->voice_capable=!!voice;s->page=PANEL_WELCOME;
     s->pet_rooms=1u<<ROOM_SALON;
+    s->screen[ROOM_SALON]=(PanelPowerPrefs){70,25,120000,600000};
+    s->screen[ROOM_CUISINE]=(PanelPowerPrefs){75,30,120000,600000};
+    s->screen[ROOM_CHAMBRE]=(PanelPowerPrefs){30,8,45000,120000};
+    s->screen[ROOM_BUREAU]=(PanelPowerPrefs){65,20,180000,900000};
     s->widgets[ROOM_SALON]=(1u<<W_SOLAR)|(1u<<W_HOUSE)|(1u<<W_TEMP)|(1u<<W_MEDIA);
     s->widgets[ROOM_CUISINE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS)|(1u<<W_SOLAR);
     s->widgets[ROOM_CHAMBRE]=(1u<<W_TEMP)|(1u<<W_HUMIDITY)|(1u<<W_REMINDERS);
@@ -339,6 +374,33 @@ void panel_tick(PanelState*s,uint64_t now){
     if(now<s->now_ms){panel_cancel(s);return;}s->now_ms=now;
     if(s->pressing&&now>=s->press_deadline_ms)panel_cancel(s);
 }
+static uint64_t delay_order(uint32_t value){return value?value:UINT64_MAX;}
+static void screen_adjust(PanelState*s,int control,int plus){
+    if((unsigned)s->room>=ROOM_COUNT)return;
+    PanelPowerPrefs p=s->screen[s->room];
+    if(control==SCREEN_ACTIVE_LEVEL||control==SCREEN_DIM_LEVEL){
+        unsigned *v=control==SCREEN_ACTIVE_LEVEL?&p.active_pct:&p.dim_pct;
+        unsigned limit=control==SCREEN_ACTIVE_LEVEL?100:p.active_pct;
+        if(plus)*v=*v+5>limit?limit:*v+5;
+        else *v=*v>5?*v-5:1;
+        if(p.dim_pct>p.active_pct)p.dim_pct=p.active_pct;
+        (void)panel_set_screen(s,s->room,p);return;
+    }
+    static const uint32_t choices[]={15000,30000,45000,60000,120000,180000,300000,600000,900000,1800000,3600000,7200000,86400000,0};
+    uint32_t cur=control==SCREEN_DIM_DELAY?p.dim_ms:p.off_ms;
+    uint64_t order=delay_order(cur),best=plus?UINT64_MAX:0;
+    int found=0;PanelPowerPrefs result=p;
+    for(unsigned i=0;i<sizeof choices/sizeof *choices;i++){
+        uint64_t v=delay_order(choices[i]);PanelPowerPrefs candidate=p;
+        if(control==SCREEN_DIM_DELAY)candidate.dim_ms=choices[i];else candidate.off_ms=choices[i];
+        if(!panel_screen_prefs_valid(candidate))continue;
+        if((plus&&v>order&&(!found||v<best))||(!plus&&v<order&&(!found||v>best))){
+            result=candidate;best=v;found=1;
+        }
+    }
+    if(found)(void)panel_set_screen(s,s->room,result);
+}
+static int settings_page(PanelPage page){return page==PANEL_CUSTOMIZE||page==PANEL_SCREEN_SETTINGS;}
 void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,uint64_t now_ms){
     /* Time must be the current monotonic time at dispatch. A stale/invalid
      * event is fail-closed and cannot masquerade as a physical release. */
@@ -372,7 +434,7 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
         s->pet_greet_x=p.x;s->pet_greet_mirror=p.mirror;s->pet_greet_page=s->page;
         return;
     }
-    if(inside(panel_chat_rect(w,h),x,y)){s->page=PANEL_CHAT;panel_cancel(s);return;}
+    if(inside(panel_chat_rect(w,h),x,y)){if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);s->page=PANEL_CHAT;panel_cancel(s);return;}
     if(s->page==PANEL_VISUAL&&inside(panel_visual_back_rect(w,h),x,y)){s->page=PANEL_CHAT;return;}
     if(s->page==PANEL_CHAT){
         if(inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y)){s->chat_send_armed=s->chat_phase==CHAT_BUSY||(s->connected&&s->chat_capable&&s->chat_draft_len);return;}
@@ -392,20 +454,33 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
         }
     }
     if((s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)&&inside(panel_edit_rect(w,h),x,y)){
+       if(s->page==PANEL_CUSTOMIZE)panel_request_prefs_save(s);
        s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;return;
     }
     if(s->page==PANEL_WELCOME){
        unsigned n=count_bits(s->widgets[s->room]);
        if(n>0&&n<4&&inside(slot_rect(w,h,(int)n),x,y)){s->page=PANEL_CUSTOMIZE;return;}
     }
+    if(s->page==PANEL_SCREEN_SETTINGS){
+       if(inside(panel_screen_back_rect(w,h),x,y)){s->page=PANEL_CUSTOMIZE;return;}
+       for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
+       for(int i=0;i<SCREEN_CONTROL_COUNT;i++)for(int plus=0;plus<=1;plus++)
+          if(inside(panel_screen_adjust_rect(w,h,i,plus),x,y)){screen_adjust(s,i,plus);return;}
+       if(inside(panel_screen_always_rect(w,h),x,y)){
+          PanelPowerPrefs p=s->screen[s->room];p.dim_ms=p.off_ms=0;
+          (void)panel_set_screen(s,s->room,p);return;
+       }
+       if(inside(panel_screen_save_rect(w,h),x,y)){panel_request_prefs_save(s);return;}
+    }
     if(s->page==PANEL_CUSTOMIZE){
+       if(inside(panel_screen_settings_rect(w,h),x,y)){s->page=PANEL_SCREEN_SETTINGS;return;}
        if(inside(panel_pet_toggle_rect(w,h),x,y)){(void)panel_set_pet(s,s->room,!pet_enabled(s));return;}
        for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
        for(int i=0;i<W_COUNT;i++)if(inside(panel_widget_rect(w,h,i),x,y)){
           panel_set_widgets(s,s->room,s->widgets[s->room]^(1u<<i));return;
        }
     }
-    for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){s->page=(PanelPage)i;panel_cancel(s);return;}
+    for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);s->page=(PanelPage)i;panel_cancel(s);return;}
     if(s->page==PANEL_VOICE && s->chat_phase!=CHAT_BUSY && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000){
        s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
@@ -429,7 +504,7 @@ static void navigation(PanelSurface s,const PanelState*st){
     box(s,20,st->page==PANEL_WELCOME&&pet_enabled(st)?409:395,760,1,EDGE);
     for(int i=0;i<5;i++){
       int page=i==0?PANEL_WELCOME:i-1;
-      int x=20+i*154,active=page==(int)st->page||(page==PANEL_WELCOME&&st->page==PANEL_CUSTOMIZE);
+      int x=20+i*154,active=page==(int)st->page||(page==PANEL_WELCOME&&settings_page(st->page));
       uint16_t bg=active?DARK:CARD,c=active?TEAL:DIM;
       rounded(s,x,411,144,50,12,bg);
       if(active)box(s,x+17,458,110,3,TEAL);
@@ -615,7 +690,51 @@ static void customize(PanelSurface s,const PanelState*st){
         rounded(s,x+160,y+9,15,15,4,on?TEAL:EDGE);
         if(on){line(s,x+163,y+16,x+167,y+20,2,BG);line(s,x+167,y+20,x+172,y+12,2,BG);}
     }
-    text(s,20,374,selected==4?"Retirer une information pour en ajouter une autre.":"Toucher une tuile pour l'afficher ou la masquer.",&small_font,DIM,BG);
+    text(s,20,374,st->prefs_status==PREFS_ERROR?"Sauvegarde non confirmée":st->prefs_status==PREFS_SAVED?"Préférences enregistrées":st->prefs_status==PREFS_PENDING?"Modifications à enregistrer":selected==4?"Retirer une information pour en ajouter une.":"Toucher une tuile pour la modifier.",&small_font,DIM,BG);
+    rounded(s,542,365,238,29,9,DARK);
+    icon(s,4,563,379,TEAL,DARK);ct(s,576,367,190,"Écran et veille",&medium_font,TEAL,DARK);
+}
+
+/* Separate screen page, using identical logical coordinates at both resolutions.
+ * Large buttons avoid sliders that would be difficult on resistive touchscreens. */
+static void delay_label(char *buf,size_t n,uint32_t ms){
+    if(!ms)snprintf(buf,n,"Jamais");
+    else if(ms%3600000u==0)snprintf(buf,n,"%u h",(unsigned)(ms/3600000u));
+    else if(ms%60000u==0)snprintf(buf,n,"%u min",(unsigned)(ms/60000u));
+    else if(ms%1000u==0)snprintf(buf,n,"%u s",(unsigned)(ms/1000u));
+    else snprintf(buf,n,"%u ms",(unsigned)ms);
+}
+static void screen_settings(PanelSurface s,const PanelState*st){
+    PanelPowerPrefs p=st->screen[st->room];
+    text(s,20,73,"Écran et veille",&title_font,TEXT,BG);
+    rounded(s,618,75,162,36,12,TEAL);ct(s,618,82,162,"Retour",&medium_font,BG,TEAL);
+    text(s,20,111,"Choisir la pièce",&small_font,DIM,BG);
+    for(int i=0;i<ROOM_COUNT;i++){
+        int x=20+i*192,on=st->room==(PanelRoom)i;uint16_t bg=on?DARK:CARD;
+        rounded(s,x,135,184,46,12,bg);
+        ct(s,x,145,184,room_names[i],&medium_font,on?TEAL:DIM,bg);
+        if(on)box(s,x+18,177,148,3,TEAL);
+    }
+    static const char *labels[]={"Luminosité active","Luminosité réduite","Atténuation après","Veille après"};
+    for(int i=0;i<SCREEN_CONTROL_COUNT;i++){
+        int x=i<2?20:410,y=i%2?282:194;
+        char value[32];rounded(s,x,y,370,78,11,CARD);
+        text(s,x+14,y+5,labels[i],&medium_font,TEXT,CARD);
+        if(i==SCREEN_ACTIVE_LEVEL||i==SCREEN_DIM_LEVEL){
+            unsigned v=i==SCREEN_ACTIVE_LEVEL?p.active_pct:p.dim_pct;
+            snprintf(value,sizeof value,"%u %%",v);
+            rounded(s,x+225,y+14,131,5,2,EDGE);if(v)rounded(s,x+225,y+14,(int)(131*v/100),5,2,TEAL);
+        }else delay_label(value,sizeof value,i==SCREEN_DIM_DELAY?p.dim_ms:p.off_ms);
+        rounded(s,x+12,y+34,48,40,9,CARD2);rounded(s,x+310,y+34,48,40,9,CARD2);
+        ct(s,x+12,y+41,48,"-",&title_font,TEAL,CARD2);ct(s,x+310,y+41,48,"+",&title_font,TEAL,CARD2);
+        ct(s,x+66,y+41,238,value,&title_font,TEAL,CARD);
+    }
+    const char *state=st->prefs_status==PREFS_RAM?"En mémoire seulement":st->prefs_status==PREFS_ERROR?"Sauvegarde non confirmée":st->prefs_status==PREFS_SAVED?"Préférences enregistrées":"Modifications à enregistrer";
+    text(s,20,374,state,&small_font,st->prefs_status==PREFS_ERROR?WARN:DIM,BG);
+    int always=!p.dim_ms&&!p.off_ms;rounded(s,390,365,200,29,9,always?DARK:CARD2);
+    ct(s,390,367,200,"Toujours allumé",&medium_font,always?TEAL:TEXT,always?DARK:CARD2);
+    uint16_t save=st->prefs_status==PREFS_RAM?CARD2:TEAL;
+    rounded(s,600,365,180,29,9,save);ct(s,600,367,180,"Enregistrer",&medium_font,st->prefs_status==PREFS_RAM?DIM:BG,save);
 }
 
 /* Wrap at UTF-8 scalar boundaries (prefer spaces). We only store two
@@ -823,10 +942,11 @@ static void draw_pet(PanelSurface s,const PanelState*st){
 }
 
 int panel_draw(const PanelState*st,PanelSurface s){
-    if(!st||!s.pixels||!valid_size(s.width,s.height)||s.stride<s.width||s.stride>8192)return -1;
+    if(!st||(unsigned)st->room>=ROOM_COUNT||!s.pixels||!valid_size(s.width,s.height)||s.stride<s.width||s.stride>8192)return -1;
     fill(s,0,0,s.width,s.height,BG);header(s,st);
     if(st->page==PANEL_WELCOME)welcome(s,st);
     else if(st->page==PANEL_CUSTOMIZE)customize(s,st);
+    else if(st->page==PANEL_SCREEN_SETTINGS)screen_settings(s,st);
     else if(st->page==PANEL_HOME){
         int fresh=st->has_snapshot&&st->connected&&st->now_ms-st->snapshot_ms<10000;
         text(s,20,72,"Votre maison",&title_font,TEXT,BG);
