@@ -47,7 +47,7 @@ int sat_client_check(SatClient*c,uint64_t now){
     if(c->panel->chat_cancel||(c->panel->chat_phase==CHAT_BUSY&&
        (!(c->caps&SAT_CAP_CHAT)||!c->ready||c->voice_active||c->panel->pressing||
         (c->chat_deadline&&now>=c->chat_deadline))))return fail(c);
-    if(!c->panel->pressing){
+    if(!c->panel->pressing||((c->pending==SAT_VOICE_BEGIN||c->voice_active)&&c->voice_generation!=c->panel->ptt_generation)){
         if(c->pending==SAT_VOICE_BEGIN||(c->voice_active&&c->pending&&c->pending!=SAT_VOICE_END))return fail(c);
         if(c->voice_active)c->end_due=1;
     }
@@ -83,7 +83,9 @@ int sat_client_next(SatClient*c,uint64_t now,SatFrame*out){
     if(c->pending)return 0;
     if(!c->ready)return request(c,SAT_HELLO,now,out);
     if(c->end_due)return request(c,SAT_VOICE_END,now,out);
-    if(c->panel->pressing&&!c->voice_active&&(c->caps&SAT_CAP_VOICE))return request(c,SAT_VOICE_BEGIN,now,out);
+    if(c->panel->pressing&&!c->voice_active&&(c->caps&SAT_CAP_VOICE)){
+        c->voice_generation=c->panel->ptt_generation;return request(c,SAT_VOICE_BEGIN,now,out);
+    }
     if(!c->voice_active){
         if(!c->have_snapshot||now-c->snapshot_ms>=SAT_SNAPSHOT_MS)return request(c,SAT_SNAP_GET,now,out);
         if(!c->have_clock||now-c->clock_ms>=SAT_CLOCK_MS)return request(c,SAT_CLOCK_GET,now,out);
@@ -157,11 +159,11 @@ int sat_client_accept(SatClient*c,uint64_t now,const SatFrame*f){
             now>UINT64_MAX-SAT_CHAT_POLL_MS?UINT64_MAX:now+SAT_CHAT_POLL_MS;
         break;
     case SAT_VOICE_BEGIN:
-        if(f->type!=SAT_VOICE_ACK||f->len!=1||d[0]!=1||!c->panel->pressing)return fail(c);
+        if(f->type!=SAT_VOICE_ACK||f->len!=1||d[0]!=1||!c->panel->pressing||!c->voice_generation||c->voice_generation!=c->panel->ptt_generation)return fail(c);
         c->voice_active=1;break;
     case SAT_VOICE_END:
         if(f->type!=SAT_VOICE_ACK||f->len!=1||d[0]!=0)return fail(c);
-        c->voice_active=0;c->end_due=0;break;
+        c->voice_active=0;c->end_due=0;c->voice_generation=0;break;
     default:return fail(c);
     }
     c->pending=0;c->deadline=0;c->last_io=now;return 0;
