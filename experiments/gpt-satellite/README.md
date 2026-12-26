@@ -154,3 +154,15 @@ Aucun son, accès réseau ou actionneur. Préférences en RAM comme les widgets.
 Aperçu : [animation](previews/carlin-anime.gif) · [poses](previews/carlin-poses.png) ·
 [personnalisation](previews/carlin-personnalisation.png).
 Voir [la note technique](../../docs/interface-multimedia-eidolon/gpt/2026-12-24-carlin.md).
+
+## Sortie DRM/KMS de laboratoire (optionnelle)
+
+Pour les cibles Linux récentes comme espresso10/GT-P5110, le moteur RGB565
+existant peut être raccordé à deux dumb buffers DRM/KMS (16 ou 32 bpp,
+rotation 0/90/180/270), sans GPU 3D ni libdrm au runtime. Aucun changement
+du backend framebuffer actuel. Compilez le banc avec `make kms-test kms-lab`
+(en-têtes DRM UAPI nécessaires ; adapter `DRM_CFLAGS` au sysroot). Les tests
+utilisent exclusivement un faux DRM. La démo réelle est réservée à une carte
+DRM inactive et dédiée, après qualification et autorisation ; elle n'est
+ni lancée par les tests ni incluse dans l'image RAM. Elle affiche hors réseau
+et sans capture. Voir [rapport, limites et intégration HAL](../../docs/interface-multimedia-eidolon/gpt/2026-12-26-drm-kms.md).
