@@ -7,11 +7,6 @@
  * Never call wake/touch on behalf of network traffic. */
 typedef enum { PANEL_POWER_ACTIVE, PANEL_POWER_DIM, PANEL_POWER_OFF } PanelPowerPhase;
 typedef struct {
-    unsigned active_pct, dim_pct; /* 1..100, dim <= active; zero reserved for OFF */
-    uint32_t dim_ms, off_ms;       /* zero disables that transition */
-} PanelPowerPrefs;
-typedef struct {
-    PanelPowerPrefs rooms[ROOM_COUNT];
     PanelPowerPhase phase;
     uint64_t last_ms, activity_ms;
     int forced_off, await_frame, blocked, forwarding, fault;
@@ -20,7 +15,7 @@ typedef struct {
 
 /* Start with light requested OFF until a fresh frame has been presented.
  * all_released is true only when the input HAL has proof, not a guess.
- * Defaults per room are local policy, editable via set_prefs. */
+ * Profiles live exclusively in PanelState.screen, initialized/loaded before this call. */
 int panel_power_init(PanelPower *p, PanelState *ui, uint64_t now, int all_released);
 int panel_power_set_prefs(PanelPower *p, PanelState *ui, int room, PanelPowerPrefs prefs, uint64_t now);
 int panel_power_tick(PanelPower *p, PanelState *ui, uint64_t now);
