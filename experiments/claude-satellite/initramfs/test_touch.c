@@ -1,0 +1,45 @@
+/* test_touch.c — choix de l'écran tactile de sat-init (Claude, 24/12/2026).
+ * Bitmaps synthétiques reproduisant les périphériques relevés par sat-probe 0.3
+ * sur le GT-N5110 (PR #3, 8048436454). */
+#define main sat_init_main
+#include "sat_init.c"
+#undef main
+#include <assert.h>
+#define SET(b, a) ((a)[(b) / 8] |= (unsigned char)(1 << ((b) % 8)))
+typedef struct { unsigned char ab[ABS_MAX / 8 + 1], kb[KEY_MAX / 8 + 1], pr[INPUT_PROP_MAX / 8 + 1]; } Dev;
+int main(void) {
+    Dev ts = {0}, pen = {0}, rcp = {0}, keys = {0}, mta = {0}, st = {0};
+    /* sec_touchscreen : MT B, direct */
+    SET(ABS_MT_SLOT, ts.ab); SET(ABS_MT_POSITION_X, ts.ab); SET(ABS_MT_POSITION_Y, ts.ab); SET(ABS_MT_TRACKING_ID, ts.ab);
+    SET(ABS_MT_TOUCH_MAJOR, ts.ab); SET(INPUT_PROP_DIRECT, ts.pr);
+    /* sec_e-pen : ABS_X/Y/PRESSURE + BTN_TOUCH + BTN_TOOL_PEN (+ direct) */
+    SET(ABS_X, pen.ab); SET(ABS_Y, pen.ab); SET(ABS_PRESSURE, pen.ab); SET(BTN_TOUCH, pen.kb); SET(BTN_TOOL_PEN, pen.kb); SET(INPUT_PROP_DIRECT, pen.pr);
+    /* sii9234_rcp : beaucoup de touches, aucun axe (BTN_TOUCH compris par prudence) */
+    for (int k = 1; k < 250; k++) SET(k, rcp.kb);
+    SET(BTN_TOUCH, rcp.kb);
+    SET(KEY_POWER, keys.kb); SET(KEY_VOLUMEUP, keys.kb);
+    SET(ABS_MT_POSITION_X, mta.ab); SET(ABS_MT_POSITION_Y, mta.ab);
+    SET(ABS_X, st.ab); SET(ABS_Y, st.ab); SET(BTN_TOUCH, st.kb);
+    assert(touch_score(ts.ab, ts.kb, ts.pr, 1) == 4);
+    assert(touch_score(ts.ab, ts.kb, ts.pr, 0) == 3);   /* EVIOCGPROP absent (noyau < 2.6.38) */
+    assert(touch_score(pen.ab, pen.kb, pen.pr, 1) == 0); /* stylet : jamais la surface principale */
+    assert(touch_score(rcp.ab, rcp.kb, rcp.pr, 1) == 0); /* touches sans axes */
+    assert(touch_score(keys.ab, keys.kb, keys.pr, 1) == 0);
+    assert(touch_score(mta.ab, mta.kb, mta.pr, 1) == 2);
+    assert(touch_score(st.ab, st.kb, st.pr, 1) == 1);
+    /* option sat.touch : seules event0..event31 canoniques */
+    const char *ok[] = {"sat.touch=event1", "sat.touch=event0", "sat.touch=event31"};
+    const char *ko[] = {"sat.touch=event32", "sat.touch=event01", "sat.touch=event-1", "sat.touch=event1x", "sat.touch=event", "sat.touch=../mem"};
+    for (unsigned i = 0; i < 3; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", ok[i]); parse_tok(&o, b); assert(o.touch[0]); }
+    for (unsigned i = 0; i < 6; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", ko[i]); parse_tok(&o, b); assert(!o.touch[0]); }
+    const char *fok[] = {"sat.fb=fb0", "sat.fb=fb3", "sat.fb=fb15"}, *fko[] = {"sat.fb=fb16", "sat.fb=fb03", "sat.fb=fb", "sat.fb=../mem", "sat.fb=fb1x"};
+    for (unsigned i = 0; i < 3; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", fok[i]); parse_tok(&o, b); assert(o.fb[0]); }
+    for (unsigned i = 0; i < 5; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", fko[i]); parse_tok(&o, b); assert(!o.fb[0]); }
+    /* sat.fbpan (SM-T560, sprdfb) : jeton exact seulement */
+    { Opts o; memset(&o, 0, sizeof o); char b[] = "sat.fbpan"; parse_tok(&o, b); assert(o.fbpan == 1); }
+    const char *pko[] = {"sat.fbpan=1", "sat.fbpanx", "sat.fbpa", "sat.fbpan=0"};
+    for (unsigned i = 0; i < 4; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", pko[i]); parse_tok(&o, b); assert(!o.fbpan); }
+    /* SM-T560 (sonde du 25/12) : sec_touchscreen MT B direct 5 slots = même profil que ts ; touches seules ignorées */
+    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110/SM-T560 + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan, OK");
+    return 0;
+}
