@@ -83,12 +83,12 @@ static void gesture_tests(int w,int h){
 }
 static void policy_tests(void){
     PanelPower p;PanelState s;setup(&p,&s);
-    CHECK(p.rooms[ROOM_CHAMBRE].active_pct==30);
-    PanelPowerPrefs orig=p.rooms[ROOM_SALON];
+    CHECK(s.screen[ROOM_CHAMBRE].active_pct==30);
+    PanelPowerPrefs orig=s.screen[ROOM_SALON];
     CHECK(panel_power_set_prefs(&p,&s,ROOM_SALON,(PanelPowerPrefs){0,1,1,2},1)<0);
     CHECK(panel_power_set_prefs(&p,&s,ROOM_SALON,(PanelPowerPrefs){50,80,1,2},1)<0);
     CHECK(panel_power_set_prefs(&p,&s,ROOM_SALON,(PanelPowerPrefs){50,20,2,1},1)<0);
-    CHECK(!memcmp(&orig,&p.rooms[ROOM_SALON],sizeof orig));
+    CHECK(!memcmp(&orig,&s.screen[ROOM_SALON],sizeof orig));
     CHECK(!panel_power_tick(&p,&s,200)&&p.phase==PANEL_POWER_OFF);
     CHECK(!panel_snapshot(&s,100,200,40,1));
     CHECK(!panel_set_clock(&s,(PanelClock){2026,12,26,22,10,1}));
