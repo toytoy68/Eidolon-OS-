@@ -8,7 +8,7 @@ build/panel-preview: ui/preview.c ui/panel.c ui/panel.h ui/font_data.h ui/font_c
 	$(CC) $(CFLAGS) ui/panel.c ui/preview.c -o $@
 build/test-panel: tests/test_panel.c ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
 	$(CC) $(CFLAGS) ui/panel.c tests/test_panel.c -o $@
-test: all build/test-panel build/test-sat-net
+test: all build/test-panel build/test-sat-net prefs-test
 	./build/test-panel
 	./build/test-sat-net
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'test_*.py' -v
@@ -67,3 +67,12 @@ build/test-power: tests/test_power.c $(POWER_SRC) $(POWER_HEADERS) ui/panel.c ui
 	$(CC) $(CFLAGS) tests/test_power.c $(POWER_SRC) ui/panel.c -o $@
 power-test: build/test-power
 	./build/test-power
+
+# Optional local preferences backend. Tests use private temporary directories.
+PREFS_SRC = prefs/panel_prefs.c prefs/panel_prefs_linux.c
+PREFS_HEADERS = prefs/panel_prefs.h
+.PHONY: prefs-test
+build/test-prefs: tests/test_prefs.c $(PREFS_SRC) $(PREFS_HEADERS) $(POWER_SRC) $(POWER_HEADERS) ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
+	$(CC) $(CFLAGS) tests/test_prefs.c $(PREFS_SRC) $(POWER_SRC) ui/panel.c -o $@
+prefs-test: build/test-prefs
+	./build/test-prefs
