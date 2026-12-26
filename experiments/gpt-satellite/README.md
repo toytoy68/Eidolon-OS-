@@ -174,3 +174,14 @@ tactile consommé, les trames fraîches après réveil et le backend sysfs
 avec un faux pilote. L'intégration de laboratoire dans KMS est facultative
 et sans tactile réel, pas une image de démarrage. La veille ne suspend
 ni la tablette ni le réseau. Voir [rapport écran et raccordement HAL](../../docs/interface-multimedia-eidolon/gpt/2026-12-26-veille-retroeclairage.md).
+
+### Préférences locales (écran et veille)
+
+Page 8 de l'aperçu : `Accueil → Personnaliser → Écran et veille`.
+Quatre profils indépendants, luminosité active/réduite, atténuation,
+veille écran et toujours allumé. Le moteur est autonome sans stockage ;
+le backend optionnel `prefs/` encode les choix locaux en 64 octets.
+`make prefs-test` couvre le vrai parcours tactile et la restauration dans
+un répertoire privé temporaire. Pas d'écriture matérielle, ni chemin de
+stockage implicite. Ne pas lier ce backend dans l'image RAM de diagnostic ;
+le futur programme persistant doit isoler le travail disque de la boucle UI.
