@@ -66,7 +66,7 @@ CMD_ALLOWED = {   # clé : motif complet de la valeur (None = drapeau sans valeu
     "loglevel": r"[0-7]", "panic": r"(0|10)",   # 10 : redémarrage 10 s après une panique (signal visible au banc)
     "sat.rotation": r"(0|90|180|270)", "sat.swap_xy": None,
     "sat.invert_x": None, "sat.invert_y": None, "sat.pressure_min": r"([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])",
-    "sat.demo_data": None, "sat.fbpan": None, "sat.diag": None,
+    "sat.demo_data": None, "sat.fbpan": None, "sat.diag": None, "sat.drm": None,
     # SM-T560, valeurs relevées dans le journal stock (non identifiantes) : tampon de
     # journal persistant Samsung (lisible ensuite par /proc/last_kmsg sous Android) et
     # panneau / logo, au cas où le chargeur ne fusionnerait pas sa ligne avec la nôtre

@@ -39,7 +39,11 @@ int main(void) {
     { Opts o; memset(&o, 0, sizeof o); char b[] = "sat.fbpan"; parse_tok(&o, b); assert(o.fbpan == 1); }
     const char *pko[] = {"sat.fbpan=1", "sat.fbpanx", "sat.fbpa", "sat.fbpan=0"};
     for (unsigned i = 0; i < 4; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", pko[i]); parse_tok(&o, b); assert(!o.fbpan); }
+    /* sat.drm (noyau amont, GT-P5110) : jeton exact seulement */
+    { Opts o; memset(&o, 0, sizeof o); char b[] = "sat.drm"; parse_tok(&o, b); assert(o.drm == 1); }
+    const char *dko[] = {"sat.drm=1", "sat.drmx", "sat.dr"};
+    for (unsigned i = 0; i < 3; i++) { Opts o; memset(&o, 0, sizeof o); char b[64]; snprintf(b, sizeof b, "%s", dko[i]); parse_tok(&o, b); assert(!o.drm); }
     /* SM-T560 (sonde du 25/12) : sec_touchscreen MT B direct 5 slots = même profil que ts ; touches seules ignorées */
-    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110/SM-T560 + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan, OK");
+    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110/SM-T560 + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan + 4 options sat.drm, OK");
     return 0;
 }

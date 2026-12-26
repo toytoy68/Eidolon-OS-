@@ -22,6 +22,7 @@
 #include "panel.h"
 #include "sat_hal.h"
 #include "sat_hal_linux.h"
+#include "sat_hal_drm.h"
 #ifdef SAT_DEMO_NET
 #include "sat_netui.h"
 #endif
@@ -135,6 +136,7 @@ int main(int argc, char **argv) {
 
     /* ---------- écran ---------- */
     SatFb fb; size_t map_len = 0; void *map_base = NULL; int fbfd = -1; uint8_t *simmem = NULL;
+    SatDrm drm; int use_drm = 0; drm.fd = -1;
     if (simulate) {
         int w, h, bpp;
         if (sscanf(sim, "%dx%d:%d:%d", &w, &h, &bpp, &rotation) != 4) return usage();
@@ -148,8 +150,13 @@ int main(int argc, char **argv) {
         fb.mem = simmem;
         if (sat_fb_validate(&fb)) { fprintf(stderr, "framebuffer simulé invalide\n"); return 3; }
     } else {
-        fbfd = sat_fbdev_open(fb_path, rotation, &fb, &map_base, &map_len);
-        if (fbfd < 0) { fprintf(stderr, "framebuffer %s : %s\n", fb_path, strerror(errno)); return 3; }
+        if (!strncmp(fb_path, "/dev/dri/", 9)) {          /* noyau amont : DRM/KMS (sat_hal_drm.c) */
+            if (sat_drm_open(fb_path, rotation, &drm, &fb)) { fprintf(stderr, "DRM %s : %s\n", fb_path, strerror(errno)); return 3; }
+            use_drm = 1;
+        } else {
+            fbfd = sat_fbdev_open(fb_path, rotation, &fb, &map_base, &map_len);
+            if (fbfd < 0) { fprintf(stderr, "framebuffer %s : %s\n", fb_path, strerror(errno)); return 3; }
+        }
     }
     int lw, lh; sat_fb_logical_size(&fb, &lw, &lh);
     fprintf(stderr, "[sat-demo] framebuffer %dx%d %d bpp pas %d octets, rotation %d → surface logique %dx%d\n",
@@ -346,6 +353,7 @@ int main(int argc, char **argv) {
             uint64_t b = mono_us();
             sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
             if (fbpan && fbfd >= 0 && sat_fbdev_pan(fbfd) && !pan_warned) { fprintf(stderr, "[sat-demo] pan refusé : %s\n", strerror(errno)); pan_warned = 1; }
+            if (use_drm && sat_drm_present(&drm) && !pan_warned) { fprintf(stderr, "[sat-demo] DIRTYFB refusé : %s\n", strerror(errno)); pan_warned = 1; }
             uint64_t c = mono_us();
             stx.n++; stx.draw_us += b - a; stx.blit_us += c - b;
             if (b - a > stx.draw_max) stx.draw_max = b - a;
@@ -367,6 +375,7 @@ int main(int argc, char **argv) {
         panel_cancel(&st); panel_tick(&st, now);
         if (!panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) sat_fb_blit(&fb, buf, lw, lh, lw, (SatRect){0, 0, lw, lh});
         if (fbpan && fbfd >= 0) (void)sat_fbdev_pan(fbfd);
+        if (use_drm) (void)sat_drm_present(&drm);
     }
     stats_print(&stx, "fin");
     if (it_n) fprintf(stderr, "[sat-demo] boucle UI : %llu itérations, travail moyen %.2f ms, max %.2f ms, >50 ms : %llu, retard de réveil max %.2f ms\n",
@@ -401,7 +410,7 @@ int main(int argc, char **argv) {
     if (simulate) {
         free(simmem);
     } else {
-        sat_fbdev_close(fbfd, map_base, map_len);
+        if (use_drm) sat_drm_close(&drm); else sat_fbdev_close(fbfd, map_base, map_len);
     }
     close(evfd); free(buf);
     /* 0 : arrêt demandé (signal, --seconds, fin du rejeu) ; 4 : périphérique perdu */

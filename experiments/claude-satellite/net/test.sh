@@ -22,7 +22,7 @@ gate() { if "$@" >"$W/gate.log" 2>&1; then tail -1 "$W/gate.log"; else echo "ÉC
 
 for n in $PROFILS; do
   case $n in armv5te) T=arm-linux-gnueabi; CPU="arm926,vfp=off";; armv7-d16) T=arm-linux-gnueabihf; CPU="cortex-a9,vfp-d32=off,neon=off";; esac
-  B="$MB$n"; U="$W/uapi-$n"; mkdir -p "$U"; for d in linux asm asm-generic; do cp -r "/usr/$T/include/$d" "$U/"; done
+  B="$MB$n"; U="$W/uapi-$n"; mkdir -p "$U"; for d in linux asm asm-generic drm; do cp -r "/usr/$T/include/$d" "$U/"; done
   CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffunction-sections -fdata-sections -Wl,--gc-sections"
   CC="$S/$n/bin/musl-cc"
   NETD_SRC="$HERE/sat_netd.c $G/net/sat_net.c $UI/panel.c $B/library/libmbedtls.a $B/library/libmbedx509.a $B/library/libmbedcrypto.a"
@@ -32,7 +32,7 @@ for n in $PROFILS; do
   $CC $CF -DMBEDTLS_PLATFORM_MEMORY -DSAT_NETD_LAB_DEV_RANDOM_ENV -I"$B/include" -I"$G/net" -I"$UI" -I"$HERE" $NETD_SRC -o "$W/sat-netd-lab-$n"
   # shellcheck disable=SC2086
   $CC $CF -DMBEDTLS_PLATFORM_MEMORY -DSAT_TIME_FLOOR=4102444800LL -I"$B/include" -I"$G/net" -I"$UI" -I"$HERE" $NETD_SRC -o "$W/sat-netd-future-$n"
-  $CC $CF -DSAT_DEMO_NET -DSAT_LAB -I"$UI" -I"$X/hal" -I"$G/net" -I"$HERE" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" \
+  $CC $CF -DSAT_DEMO_NET -DSAT_LAB -I"$UI" -I"$X/hal" -I"$G/net" -I"$HERE" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" \
     "$G/net/sat_net.c" "$HERE/sat_netui.c" "$X/demo/sat_demo.c" -o "$W/sat-demo-net-$n"
   if strings "$W/sat-netd-$n" | grep -q SAT_NETD_LAB_DEV_RANDOM; then echo "ÉCHEC : porte de banc dans sat-netd"; exit 1; fi
   for b in sat-netd sat-demo-net; do

@@ -11,13 +11,13 @@ set -eu
 S=$1; UI=$2; OUT=$3; HERE=$(cd "$(dirname "$0")" && pwd); HAL="$HERE/../hal"
 GATE="python3 $HERE/../neon-gate/isa_gate.py"
 mkdir -p "$OUT"
-SRC="$UI/panel.c $HAL/sat_hal.c $HAL/sat_hal_linux.c $HERE/sat_demo.c"
+SRC="$UI/panel.c $HAL/sat_hal.c $HAL/sat_hal_linux.c $HAL/sat_hal_drm.c $HERE/sat_demo.c"
 CF="-O2 -std=c99 -Wall -Wextra -Wpedantic -Werror -I$UI -I$HAL"
 cc $CF -DSAT_LAB -fsanitize=address,undefined -fno-sanitize-recover=all $SRC -o "$OUT/sat-demo-host"
 for prof in armv5te:arm-linux-gnueabi armv7-d16:arm-linux-gnueabihf; do
   name=${prof%%:*}; triple=${prof#*:}
   U="$OUT/uapi-$name"; rm -rf "$U"; mkdir -p "$U"
-  for d in linux asm asm-generic; do cp -r "/usr/$triple/include/$d" "$U/"; done
+  for d in linux asm asm-generic drm; do cp -r "/usr/$triple/include/$d" "$U/"; done
   "$S/$name/bin/musl-cc" $CF -DSAT_LAB -isystem "$U" $SRC -o "$OUT/sat-demo-$name"
 done
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")

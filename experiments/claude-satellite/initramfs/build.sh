@@ -19,12 +19,12 @@ CC="$S/$P/bin/musl-cc"; CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffun
 # exécution de programme arbitraire, sans framebuffer simulé ni écriture PPM ;
 # variantes -lab : uniquement pour les essais hors PID 1 de ce script.
 for v in "" -lab; do D=""; [ -n "$v" ] && D="-DSAT_LAB"
-  $CC $CF $D -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/sat-init$v-$P"
-  $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo$v-$P"
+  $CC $CF $D -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" -o "$OUT/sat-init$v-$P"
+  $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo$v-$P"
 done
 $CC $CF -Wno-unused-parameter "$X/probe/sat-probe.c" -o "$OUT/sat-probe-$P"
 # choix du tactile (profils GT-N5110 : stylet et touches exclus) — test sur la cible émulée
-$CC $CF -I"$X/hal" "$HERE/test_touch.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" -o "$OUT/test-touch-$P"
+$CC $CF -I"$X/hal" "$HERE/test_touch.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" -o "$OUT/test-touch-$P"
 GATE="python3 $X/neon-gate/isa_gate.py --profile $PROF"
 if [ $P = armv5te ]; then
   H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")

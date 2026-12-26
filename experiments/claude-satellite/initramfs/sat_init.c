@@ -24,6 +24,7 @@
 #define _GNU_SOURCE
 #include "sat_hal.h"
 #include "sat_hal_linux.h"
+#include "sat_hal_drm.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -69,7 +70,7 @@ static void mount_virtual(void) {
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL)) logf_("devtmpfs : %s (CONFIG_DEVTMPFS requis)", strerror(errno));
 }
 
-typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan, diag; char touch[12]; char fb[8]; } Opts;
+typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan, diag, drm; char touch[12]; char fb[8]; } Opts;
 static char g_fb[24] = "/dev/fb0";   /* sat.fb=fbN (0..15) ; défaut fb0 = fenêtre par défaut de s3cfb */
 static void parse_tok(Opts *o, const char *t) {
     if (!strncmp(t, "sat.rotation=", 13)) o->rotation = atoi(t + 13);
@@ -79,7 +80,8 @@ static void parse_tok(Opts *o, const char *t) {
     else if (!strncmp(t, "sat.pressure_min=", 17)) o->pmin = atoi(t + 17);
     else if (!strcmp(t, "sat.demo_data")) o->demo = 1;
     else if (!strcmp(t, "sat.fbpan")) o->fbpan = 1;
-    else if (!strcmp(t, "sat.diag")) o->diag = 1;     /* balises de rétroéclairage + journal USB (sat_diag.h) */   /* sprdfb (SM-T560) : affichage seulement après FBIOPAN_DISPLAY */
+    else if (!strcmp(t, "sat.diag")) o->diag = 1;
+    else if (!strcmp(t, "sat.drm")) o->drm = 1;       /* noyau amont : /dev/dri/card0 (sat_hal_drm.c) au lieu de /dev/fbN */     /* balises de rétroéclairage + journal USB (sat_diag.h) */   /* sprdfb (SM-T560) : affichage seulement après FBIOPAN_DISPLAY */
     else if (!strncmp(t, "sat.fb=fb", 9)) {   /* fb0..fb15, écriture canonique seulement */
         const char *d = t + 9; char *e; long v = strtol(d, &e, 10);
         if (*d >= '0' && *d <= '9' && !*e && v >= 0 && v <= 15 && (d[0] != '0' || !d[1])) snprintf(o->fb, sizeof o->fb, "fb%ld", v);
@@ -148,6 +150,24 @@ static int g_fbpan;   /* sat.fbpan, copié depuis Opts pour la mire */
 static void fallback_pattern(int rotation) {
     SatFb fb; void *base; size_t len;
     if (dry) { logf_("(essai) mire de secours sur %s", g_fb); return; }
+    if (!strncmp(g_fb, "/dev/dri/", 9)) {
+        /* DRM : le descripteur reste ouvert (fermer éteindrait l'écran) ; une seule
+         * ouverture pour toute la vie de /init */
+        static SatDrm d; static int open_ok;
+        if (!open_ok && sat_drm_open(g_fb, rotation, &d, &fb)) { logf_("mire DRM impossible : %s", strerror(errno)); return; }
+        if (!open_ok) open_ok = 1; else { fb.mem = d.map; fb.xres = (int)d.width; fb.yres = (int)d.height; fb.line_length = (int)d.pitch;
+            fb.bpp = 32; fb.rotation = rotation; fb.r_off = 16; fb.r_len = 8; fb.g_off = 8; fb.g_len = 8; fb.b_off = 0; fb.b_len = 8; }
+        int w, h; sat_fb_logical_size(&fb, &w, &h);
+        uint16_t *buf = calloc((size_t)w * h, 2);
+        if (!buf) return;
+        static const uint16_t bars[8] = {0xFFFF, 0xFFE0, 0x07FF, 0x07E0, 0xF81F, 0xF800, 0x001F, 0x0000};
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) buf[(size_t)y * w + x] = bars[x * 8 / w];
+        sat_fb_blit(&fb, buf, w, h, w, (SatRect){0, 0, w, h});
+        (void)sat_drm_present(&d);
+        free(buf);
+        logf_("mire de secours affichée (%s)", "barres de couleur, DRM");
+        return;
+    }
     int fd = sat_fbdev_open(g_fb, rotation, &fb, &base, &len);
     if (fd < 0) { logf_("mire impossible : %s", strerror(errno)); return; }
     int w, h; sat_fb_logical_size(&fb, &w, &h);
@@ -200,6 +220,7 @@ int main(int argc, char **argv) {
     Opts o = {0};
     read_cmdline(&o);
     if (o.fb[0]) snprintf(g_fb, sizeof g_fb, "/dev/%s", o.fb);
+    if (o.drm) snprintf(g_fb, sizeof g_fb, "%s", "/dev/dri/card0");   /* sat.drm l'emporte sur sat.fb */
     g_fbpan = o.fbpan;
     if (o.fbpan) logf_("pan explicite après chaque image : %s", "oui (sat.fbpan)");
     logf_("framebuffer : %s", g_fb);
