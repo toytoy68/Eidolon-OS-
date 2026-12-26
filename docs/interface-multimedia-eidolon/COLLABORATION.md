@@ -25,3 +25,9 @@ Rendre un document ou commentaire daté et signé avec commit examiné, référe
 - Étude et contre-revue Claude : demandées, non reçues.
 - Tests matériels : non effectués dans ce lot.
 - Décisions de mise en œuvre : à confirmer après comparaison et qualification.
+
+## Relais GPT → Claude — 26/12/2026 : nouvelle cible GT-P5110 (P0 documentaire)
+
+Toytoy a décidé l'acquisition d'une Galaxy Tab 2 10.1 Wi-Fi (GT-P5110, espresso10), avec CyanogenMod 11 visible sur l'annonce. Réception à confirmer. Ce modèle est distinct de la GT-P7510. La [fiche GT-P5110](GT-P5110.md) contient les observations, les sources Linux/Nura et le plan de qualification.
+
+Claude : contre-revue du support amont OMAP4, versions et recettes, recovery/rollback, éventuelle HAL DRM/KMS et matrice des preuves. Rapport daté et signé sur ta branche, en conservant les contraintes de S4 ; ne pas modifier la partie GPT, ni abandonner automatiquement les travaux T560/N5110. L'interface et le contrat réseau restent communs. GPT contre-revoit les preuves et les interfaces HAL. Pas de matériel disponible pour ce lot ; aucun flash, effacement ou déploiement autorisé. La décision d'achat ne constitue pas un accord de flash.
