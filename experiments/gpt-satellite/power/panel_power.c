@@ -1,10 +1,6 @@
 #include "panel_power.h"
 #include <string.h>
 
-static int prefs_ok(PanelPowerPrefs a) {
-    return a.active_pct>=1 && a.active_pct<=100 && a.dim_pct>=1 &&
-           a.dim_pct<=a.active_pct && (!a.dim_ms || !a.off_ms || a.dim_ms<a.off_ms);
-}
 static int room_ok(const PanelState *ui) { return ui && (unsigned)ui->room<ROOM_COUNT; }
 /* Cancel all three sensitive latches; only the HAL's actual UP can clear
  * pointer_down. Coordinates unused on CANCEL/UP. */
@@ -42,10 +38,6 @@ static int phase(PanelPower *p,PanelState *ui,PanelPowerPhase next,uint64_t now)
 int panel_power_init(PanelPower *p,PanelState *ui,uint64_t now,int all_released) {
     if (!p || !room_ok(ui)||now<ui->now_ms || (all_released!=0 && all_released!=1)) return -1;
     memset(p,0,sizeof *p);
-    p->rooms[ROOM_SALON]=(PanelPowerPrefs){70,25,120000,600000};
-    p->rooms[ROOM_CUISINE]=(PanelPowerPrefs){75,30,120000,600000};
-    p->rooms[ROOM_CHAMBRE]=(PanelPowerPrefs){30,8,45000,120000};
-    p->rooms[ROOM_BUREAU]=(PanelPowerPrefs){65,20,180000,900000};
     p->phase=PANEL_POWER_ACTIVE;p->last_ms=p->activity_ms=now;
     p->frame_generation=1;p->await_frame=1;
     panel_tick(ui,now);
@@ -57,8 +49,8 @@ int panel_power_init(PanelPower *p,PanelState *ui,uint64_t now,int all_released)
 }
 int panel_power_tick(PanelPower *p,PanelState *ui,uint64_t now) {
     if(valid_time(p,ui,now))return -1;
-    PanelPowerPrefs pref=p->rooms[ui->room];
-    if(!prefs_ok(pref)||now<p->activity_ms)return fail(p,ui);
+    PanelPowerPrefs pref=ui->screen[ui->room];
+    if(!panel_screen_prefs_valid(pref)||now<p->activity_ms)return fail(p,ui);
     uint64_t idle=now-p->activity_ms;
     PanelPowerPhase next=PANEL_POWER_ACTIVE;
     if(p->forced_off||(pref.off_ms&&idle>=pref.off_ms)) next=PANEL_POWER_OFF;
@@ -69,9 +61,9 @@ int panel_power_tick(PanelPower *p,PanelState *ui,uint64_t now) {
     return phase(p,ui,next,now);
 }
 int panel_power_set_prefs(PanelPower *p,PanelState *ui,int room,PanelPowerPrefs prefs,uint64_t now) {
-    if(!p||!room_ok(ui)||(unsigned)room>=ROOM_COUNT||!prefs_ok(prefs)) return -1;
+    if(!p||!room_ok(ui)||(unsigned)room>=ROOM_COUNT||!panel_screen_prefs_valid(prefs)) return -1;
     if(panel_power_tick(p,ui,now))return -1;
-    p->rooms[room]=prefs;
+    if(panel_set_screen(ui,room,prefs)<0)return -1;
     return panel_power_tick(p,ui,now);
 }
 int panel_power_sleep(PanelPower *p,PanelState *ui,uint64_t now) {
@@ -126,8 +118,8 @@ int panel_power_frame_presented(PanelPower *p,PanelState *ui,uint64_t g,uint64_t
 }
 unsigned panel_power_brightness(const PanelPower *p,const PanelState *ui) {
     if(!p||p->fault||!room_ok(ui)||p->phase==PANEL_POWER_OFF||p->await_frame)return 0;
-    PanelPowerPrefs pref=p->rooms[ui->room];
-    if(!prefs_ok(pref))return 0;
+    PanelPowerPrefs pref=ui->screen[ui->room];
+    if(!panel_screen_prefs_valid(pref))return 0;
     return p->phase==PANEL_POWER_DIM?pref.dim_pct:pref.active_pct;
 }
 unsigned panel_power_frame_interval(const PanelPower *p) {

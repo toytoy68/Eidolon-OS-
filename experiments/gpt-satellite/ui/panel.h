@@ -3,10 +3,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef enum { PANEL_HOME, PANEL_VOICE, PANEL_MEDIA, PANEL_STATUS, PANEL_WELCOME, PANEL_CUSTOMIZE, PANEL_CHAT, PANEL_VISUAL } PanelPage;
+typedef enum { PANEL_HOME, PANEL_VOICE, PANEL_MEDIA, PANEL_STATUS, PANEL_WELCOME, PANEL_CUSTOMIZE, PANEL_CHAT, PANEL_VISUAL, PANEL_SCREEN_SETTINGS } PanelPage;
 typedef struct { int x,y,w,h; } PanelRect;
 typedef enum { PANEL_DOWN, PANEL_MOVE, PANEL_UP, PANEL_CANCEL } PanelPointerEvent;
 typedef enum { ROOM_SALON, ROOM_CUISINE, ROOM_CHAMBRE, ROOM_BUREAU, ROOM_COUNT } PanelRoom;
+/* The UI owns local settings; display HAL only consumes them. No network
+ * or file IO in the renderer. Delay 0 disables the transition. */
+typedef struct {
+    unsigned active_pct, dim_pct;
+    uint32_t dim_ms, off_ms;
+} PanelPowerPrefs;
+typedef enum { PREFS_RAM, PREFS_PENDING, PREFS_SAVED, PREFS_ERROR } PanelPrefsStatus;
+typedef enum { SCREEN_ACTIVE_LEVEL, SCREEN_DIM_LEVEL, SCREEN_DIM_DELAY, SCREEN_OFF_DELAY, SCREEN_CONTROL_COUNT } PanelScreenControl;
 typedef enum { W_SOLAR, W_HOUSE, W_BATTERY, W_ALERTS, W_TEMP, W_HUMIDITY, W_MEDIA, W_REMINDERS, W_COUNT } PanelWidget;
 /* Chat uses fixed RAM only. UTF-8 byte limits (not codepoint counts). */
 #define PANEL_CHAT_PROMPT 512u
@@ -32,6 +40,9 @@ typedef struct {
     PanelRoom room;
     unsigned widgets[ROOM_COUNT]; /* local preferences in RAM */
     unsigned pet_rooms; /* one local opt-in bit per room; no network control */
+    PanelPowerPrefs screen[ROOM_COUNT];
+    PanelPrefsStatus prefs_status;
+    int prefs_dirty, prefs_save_requested; /* local-only persistence request */
     uint64_t pet_greet_until, pet_alert_until, pet_pause_ms;
     int pet_greet_x,pet_greet_mirror;
     PanelPage pet_greet_page;
@@ -83,6 +94,16 @@ int panel_set_room(PanelState *s, int room);
 int panel_set_widgets(PanelState *s, int room, unsigned mask);
 /* Local mascot preference, independent of the four-widget limit. */
 int panel_set_pet(PanelState *s, int room, int enabled);
+int panel_screen_prefs_valid(PanelPowerPrefs prefs);
+int panel_set_screen(PanelState *s, int room, PanelPowerPrefs prefs);
+/* Store/host consumes this request after local editing, never from network.
+ * Without a permitted store the settings remain in RAM. */
+void panel_request_prefs_save(PanelState *s);
+PanelRect panel_screen_settings_rect(int w,int h);
+PanelRect panel_screen_back_rect(int w,int h);
+PanelRect panel_screen_adjust_rect(int w,int h,int control,int increment);
+PanelRect panel_screen_always_rect(int w,int h);
+PanelRect panel_screen_save_rect(int w,int h);
 PanelRect panel_pet_toggle_rect(int w,int h);
 /* Current visible sprite bounds for future damage tracking; empty when hidden. */
 PanelRect panel_pet_rect(const PanelState *s,int w,int h);

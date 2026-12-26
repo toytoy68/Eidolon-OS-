@@ -77,7 +77,7 @@ int main(int argc,char **argv) {
         /* Lab-only compressed timers; actual profile defaults unchanged.
          * No tactile in this binary: awake/dim/off cycle then restore. */
         if(panel_power_init(&power,&state,now,1)<0){ret=1;goto done;}
-        PanelPowerPrefs prefs=power.rooms[room];prefs.dim_ms=2000;prefs.off_ms=5000;
+        PanelPowerPrefs prefs=state.screen[room];prefs.dim_ms=2000;prefs.off_ms=5000;
         if(panel_power_set_prefs(&power,&state,(int)room,prefs,now)<0||
            panel_power_frame_presented(&power,&state,panel_power_frame_token(&power),now)!=1){
             ret=1;goto done;
