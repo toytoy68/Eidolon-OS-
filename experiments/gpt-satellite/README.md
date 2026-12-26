@@ -1,0 +1,84 @@
+# Eidolon Satellite — simulateur et interface native v0
+
+**Prototype de laboratoire.** Les mesures sont fictives ; ni accès à Eidolon Maison ni capture micro/caméra ni flash.
+
+![Accueil du salon, 800×480](previews/accueil-salon-800.png)
+
+[Accueil animé et profils](previews/accueil-anime.gif) · [Chambre 1280×800](previews/accueil-chambre-1280.png) · [Bureau](previews/accueil-bureau-800.png) · [Personnaliser](previews/personnaliser-800.png) · [Horloge seule](previews/horloge-seule-800.png)
+
+[Voir la démonstration animée](previews/eidolon-satellite-demo.gif) · [Conversation 1280×800](previews/voix-1280.png) · [Médias](previews/medias-800.png) · [État hors connexion](previews/etat-800.png)
+
+## Lancer sur un PC Linux
+
+Depuis ce dossier, avec un compilateur C99 et Python 3 :
+
+```sh
+make test
+python3 relay/relay.py --port 8765
+```
+
+Dans un deuxième terminal, dans ce même dossier :
+
+```sh
+python3 relay/demo.py --resolution 800x480 --room salon > /tmp/eidolon-accueil.ppm
+python3 relay/demo.py --page 0 > /tmp/eidolon-maison.ppm
+python3 relay/demo.py --resolution 1280x800 --page 1 > /tmp/eidolon-voix.ppm
+python3 relay/demo.py --offline > /tmp/eidolon-hors-ligne.ppm
+```
+
+Ouvrir les PPM dans un visualiseur d'images. Le client de démonstration reçoit une mesure fictive via TCP loopback et appelle l'exécutable C de rendu. Aucun serveur ne tourne sur la tablette. Aucun navigateur, GPU, GTK, Qt, SDL, FreeType ou Python ne sont nécessaires **au moteur graphique C**.
+
+Pour régénérer les captures et les GIF sur le PC hôte : `make && python3 tools/render_previews.py` (Pillow requis seulement pour cet outil). Le GIF enchaîne réception fictive, anneau vocal au repos, appui local simulé et perte de connexion. Il est constitué de véritables captures du renderer, pas d'une maquette dessinée séparément. Le GIF d'accueil présente une horloge fictive, des valeurs climatiques d'exemple et les différents profils de pièce. La cadence sur tablette reste à mesurer.
+
+## Interface
+
+- Palette bleu nuit, cyan Eidolon, ambre solaire, bleu consommation ; texte clair, tactiles larges et police DejaVu Sans rasterisée 2 bits (licence jointe).
+- Cinq pages principales et une page de réglages : Accueil, Maison (PV, consommation, batterie, Darme), Parler (anneau animé, bouton maintenir/relâcher), Médias (pas de lecteur implémenté), État.
+- Surface RGB565 à stride explicite, 800×480 (768 000 octets) ou 1280×800 (2 048 000 octets), hors alignement matériel. Aucun tampon secondaire dans `panel_draw`. Coordonnées logiques 800×480 transformées vers la surface physique ; le léger changement de ratio est un compromis du prototype.
+- L'état d'animation vient de `panel_tick`, appelé périodiquement par l'hôte. En v0 le rendu complet est recalculé ; à optimiser par rectangles sales et suspension des animations en veille avant validation ARMv5.
+- Déconnexion : annulation immédiate de l'appui vocal, données affichées comme anciennes ; reconnexion : pas de réutilisation comme mesures fraîches. Péremption à 10 s. PTT limité à 15 s, relâchement n'importe où. Aucune capture réelle.
+
+## Accueil personnalisable (lot 1.1)
+
+- La page d'accueil est la page affichée au démarrage du moteur. Horloge analogique, trotteuse à un pas/seconde, heure 24 h et date en français. Sans widgets, le cadran et l'heure occupent seuls la carte principale.
+- Bouton « Personnaliser » : choisir Salon, Cuisine, Chambre ou Bureau, puis cocher jusqu'à quatre informations parmi solaire, consommation, batterie, Darme, température, humidité, médias et rappels. Retirer un choix avant d'en ajouter un cinquième. « Terminer » revient à l'accueil du profil choisi. Chaque profil conserve son propre masque de widgets **en RAM seulement**. L'adaptateur OS devra enregistrer/restaurer les préférences locales (format versionné, validation, sans écriture flash durant le boot de qualification).
+- La date/heure civile est injectée via `panel_set_clock`, ancrée au temps monotone et indépendante de la connexion. Sans heure réglée, affiche --:--; resynchroniser avant 48 h et lors des changements d'heure/fuseau. Le programme hôte hors captures utilise l'heure locale du PC ; en mode sample, la date et les températures sont fixes et fictives.
+- `panel_room_snapshot` reçoit des données climatiques distinctes pour chaque profil, bornées et horodatées. Le relais v0 ne fournit pas ces mesures ; les captures les simulent explicitement. Les widgets médias et rappels signalent leur source non connectée. Aucun accès à des calendriers ou capteurs réels.
+- Gestes locaux uniquement ; les répétitions d'un même appui ne basculent pas les choix (un relâchement est exigé). La connexion ne change ni la pièce ni les préférences. Une déconnexion conserve les dernières valeurs avec marquage, jamais comme fraîches après reconnexion.
+- Aucun recours à libm ni aux flottants pour le cadran : table trigonométrique entière de 60 positions. Optimiser ensuite le rafraîchissement par zones, 1 Hz pour la trotteuse, sans GPU. Mode veille/luminosité à ajouter.
+
+## Contrat tactile (révision après contre-revue)
+
+`panel_pointer(s,w,h,x,y,event,now_ms)` reçoit désormais un événement explicite :
+- `PANEL_DOWN` une seule fois après contact neuf ; même hors écran, le contact est verrouillé jusqu'au relâchement.
+- `PANEL_MOVE` pour tout déplacement : ne déclenche jamais une action, ne change pas de page et ne modifie aucun widget. Si un appui vocal quitte la zone PTT, il est annulé ; rentrer à nouveau n'autorise pas de reprise.
+- `PANEL_UP` uniquement lorsque **tous** les contacts sont relâchés, même hors écran. Coordonnées ignorées.
+- `PANEL_CANCEL` (multitouch, perte d'événements, mise en veille, rotation ou géométrie modifiée, erreur de calibration) annule le PTT et bloque toute activation jusqu'à un `PANEL_UP` confirmant l'absence de contact. L'adaptateur doit resynchroniser l'état physique après perte d'événements, et ne jamais synthétiser de UP présumé.
+
+Tous les appels reçoivent le temps monotone, en millisecondes, **lu au moment de distribuer l'événement**, dans la même base que `panel_tick`. Le moteur met lui-même son temps à jour lors de chaque événement. Aucune heure civile réseau pour la limite PTT de 15 s. Un timestamp régressif, un événement invalide ou un faux DOWN répété annule le PTT par précaution. Le tick de sécurité doit rester actif même entre les rendus ; annuler le PTT avant de suspendre l'écran. Ne pas traiter des événements physiques anciens accumulés comme un nouvel appui.
+
+L'adaptateur de Claude reste responsable du format fbdev, stride, orientation et calibration. Pour cette révision, le moteur accepte toujours uniquement 800×480 et 1280×800 ; une taille inattendue doit être refusée, et qualifiée ensuite plutôt que déformée arbitrairement. Le PTT est seulement un état de simulation : un futur module audio devra appliquer ses propres garde-fous en plus.
+
+Police : table de points de code générée avec les masques de glyphes. Un caractère UTF-8 valide non pris en charge produit un seul « ? » ; un octet invalide progresse sans débordement. `make test` vérifie la couverture de toutes les chaînes C pour les polices de texte et des formats numériques dans les polices spécialisées ; pas de dépendance à Pillow en CI.
+
+[Capture du bouton enfoncé corrigé](previews/voix-appui-800.png).
+
+## Protocole labo
+
+TCP sur 127.0.0.1 uniquement, longueur big endian 32 bits suivie d'un objet JSON UTF-8 (1 à 16 384 octets). Une requête en cours par session, champs stricts, compteurs monotones, identifiant de session aléatoire **non authentifiant** ; erreur de validation = fermeture. Les valeurs sont déterministes, synthétiques.
+
+| Client | Réponse relais |
+|---|---|
+| hello (capabilities display / voice) | welcome (lab_only) |
+| snapshot.get | dashboard.snapshot (synthetic) |
+| ping | pong |
+| voice.begin / voice.end / voice.cancel | voice.ack (active) |
+
+Aucun push, aucune commande serveur vers le microphone ou les actionneurs, aucun audio. Le prototype Python teste l'autorisation locale ; le moteur C traite séparément le geste tactile. Le transport vocal C n'est pas encore câblé. Si relâchement avant réponse ou expiration en cours de demande, l'intégrateur devra fermer le transport ; le simulateur ne manipule aucune capture réelle.
+
+**Ne pas exposer sur le réseau domestique ou Internet** : aucune authentification, aucun TLS, aucun accès métier. Délais absolus, autorisation, TLS et épinglage, intégration serveur et contexte de sécurité devront être validés avant un vrai satellite. Le prochain lot doit adapter framebuffer, évènements tactiles (y compris drag, calibration, multitouch et annulations), cadence et transport à la plateforme qualifiée par Claude.
+
+### Revue d'intégration HAL (Claude)
+
+[Rapport et commande de reproduction](../../docs/interface-multimedia-eidolon/gpt/2026-12-20-revue-hal-lot3.md) :
+`tests/hal_contract_review.c` est une suite de conformité hôte séparée (HAL sur une autre branche, fbdev simulé, pipe). Elle reproduit quatre incompatibilités du commit HAL 15f4f43. Elle doit passer avec la HAL corrigée avant qualification tactile sur tablette ; ne pas la confondre avec les tests autonomes du moteur.
