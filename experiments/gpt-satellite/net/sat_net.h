@@ -33,6 +33,7 @@ typedef struct {
     uint8_t pending;
     uint32_t seq;
     uint64_t deadline,last_io,snapshot_ms,clock_ms;
+    uint64_t voice_generation; /* request/ACK bound to local PTT gesture */
     int utc_offset_minutes;
     unsigned chat_stage;size_t chat_sent,chat_part;
     uint64_t chat_next_ms,chat_deadline;
