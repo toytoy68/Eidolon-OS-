@@ -43,6 +43,9 @@ build/bench-pet: tools/bench_pet.c ui/panel.c ui/panel.h ui/font_data.h ui/font_
 pet-bench: build/bench-pet
 	./build/bench-pet
 
+POWER_SRC = power/panel_power.c power/panel_backlight.c power/panel_backlight_linux.c
+POWER_HEADERS = power/panel_power.h power/panel_backlight.h
+
 # Optional Linux KMS lab backend. Requires exported kernel DRM UAPI headers
 # (e.g. /usr/include/drm on Debian), no libdrm userspace runtime.
 DRM_CFLAGS ?= -isystem /usr/include/drm
@@ -51,8 +54,16 @@ KMS_HEADERS = drm/panel_kms.h ui/panel.h ui/font_data.h ui/font_codepoints.h ui/
 .PHONY: kms-test kms-lab
 build/test-kms: tests/test_kms.c $(KMS_SRC) $(KMS_HEADERS) | build
 	$(CC) $(CFLAGS) $(DRM_CFLAGS) tests/test_kms.c $(KMS_SRC) -o $@
-build/kms-demo: drm/kms_demo.c $(KMS_SRC) $(KMS_HEADERS) | build
-	$(CC) $(CFLAGS) $(DRM_CFLAGS) drm/kms_demo.c $(KMS_SRC) -o $@
+build/kms-demo: drm/kms_demo.c $(KMS_SRC) $(KMS_HEADERS) $(POWER_SRC) $(POWER_HEADERS) | build
+	$(CC) $(CFLAGS) $(DRM_CFLAGS) drm/kms_demo.c $(KMS_SRC) $(POWER_SRC) -o $@
 kms-test: build/test-kms
 	./build/test-kms
 kms-lab: build/kms-demo
+
+# Local screen power policy and sysfs-only backlight adapter; tests never
+# modify a real sysfs backlight. Kept independent of DRM or fbdev.
+.PHONY: power-test
+build/test-power: tests/test_power.c $(POWER_SRC) $(POWER_HEADERS) ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
+	$(CC) $(CFLAGS) tests/test_power.c $(POWER_SRC) ui/panel.c -o $@
+power-test: build/test-power
+	./build/test-power
