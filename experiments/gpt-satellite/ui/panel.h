@@ -37,6 +37,7 @@ typedef struct {
     int connected, has_snapshot, voice_capable, pressing;
     int solar_w, house_w, battery_pct, alerts;
     uint64_t snapshot_ms, now_ms, press_deadline_ms;
+    uint64_t ptt_generation; /* advances ONLY on fresh accepted local PTT DOWN */
     PanelRoom room;
     unsigned widgets[ROOM_COUNT]; /* local preferences in RAM */
     unsigned pet_rooms; /* one local opt-in bit per room; no network control */
