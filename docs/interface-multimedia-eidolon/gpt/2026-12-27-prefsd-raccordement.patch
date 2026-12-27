@@ -1,0 +1,174 @@
+--- a/experiments/claude-satellite/prefsd/sat_prefs_client.c
++++ b/experiments/claude-satellite/prefsd/sat_prefs_client.c
+@@ -12,6 +12,17 @@
+ #include <sys/wait.h>
+ #include <time.h>
+ #include <unistd.h>
++/* Protocol numbering must agree at build time. */
++#define MATCH(a,b) typedef char match_##a[((int)(a)==(int)(b))?1:-1]
++MATCH(PP_SAVED,SP_OK_SAVED); MATCH(PP_UNCHANGED,SP_OK_UNCHANGED);
++MATCH(PP_QUOTA,SP_PENDING_QUOTA); MATCH(PP_SUPERSEDED,SP_SUPERSEDED);
++MATCH(PP_INVALID,SP_E_INVALID); MATCH(PP_IO,SP_E_IO);
++MATCH(PP_VERSION,SP_E_VERSION); MATCH(PP_CORRUPT,SP_E_CORRUPT);
++MATCH(PP_UNSAFE,SP_E_UNSAFE); MATCH(PP_UNCERTAIN,SP_E_UNCERTAIN);
++MATCH(PP_STALE,SP_E_STALE); MATCH(PP_ABSENT,SP_INIT_ABSENT);
++MATCH(PP_LOADED,SP_INIT_LOADED);
++#undef MATCH
++
+ 
+ static void logp(const char *m, const char *d) { fprintf(stderr, "[sat-prefs] %s%s\n", m, d ? d : ""); }
+ static int mkpipe(int p[2]) {
+@@ -37,7 +48,7 @@
+         if (!done) { kill(p->pid, SIGTERM); (void)waitpid(p->pid, NULL, 0); }
+         p->pid = 0;
+     }
+-    if (ui) { ui->prefs_status = PREFS_ERROR; ui->prefs_dirty = 1; }
++    if (ui) panel_prefs_worker_dead(ui);
+ }
+ static int read_rec(int fd, uint8_t r[SP_REC], int wait_ms) {
+     struct pollfd pf = {fd, POLLIN, 0};
+@@ -54,11 +65,11 @@
+ int sat_prefs_start(SatPrefs *p, PanelState *ui, const char *worker, const char *dir, unsigned wait_ms) {
+     memset(p, 0, sizeof *p); p->wfd = p->rfd = -1; p->configured = 1;
+     int down[2], up[2];
+-    if (mkpipe(down)) return -1;
+-    if (mkpipe(up)) { close(down[0]); close(down[1]); return -1; }
++    if (mkpipe(down)) { panel_prefs_worker_dead(ui); return -1; }
++    if (mkpipe(up)) { close(down[0]); close(down[1]); panel_prefs_worker_dead(ui); return -1; }
+     char *av[] = {(char *)worker, "--dir", (char *)dir, NULL};
+     pid_t c = fork();
+-    if (c < 0) { close(down[0]); close(down[1]); close(up[0]); close(up[1]); return -1; }
++    if (c < 0) { close(down[0]); close(down[1]); close(up[0]); close(up[1]); panel_prefs_worker_dead(ui); return -1; }
+     if (c == 0) {   /* même discipline que sat-netd : copies hors 0..9, dup2 3/4, CLOEXEC retiré et vérifié */
+         int in = fcntl(down[0], F_DUPFD, 10), out = fcntl(up[1], F_DUPFD, 10);
+         if (in < 0 || out < 0 || dup2(in, SP_FD_IN) != SP_FD_IN || dup2(out, SP_FD_OUT) != SP_FD_OUT) _exit(127);
+@@ -75,16 +86,10 @@
+     uint8_t r[SP_REC];
+     if (read_rec(p->rfd, r, (int)wait_ms) || r[0] != SP_INIT || sp_seq(r) != 0 || !sp_reserved_ok(r)) {
+         dead(p, ui, "état initial absent ou invalide"); return -1; }
+-    p->last_state = r[1];
+-    if (r[1] == SP_INIT_LOADED) {
+-        if (panel_prefs_decode(ui, r + 8, SP_EPPF) < 0) { dead(p, ui, "record initial refusé par le décodeur"); return -1; }
+-        ui->prefs_status = PREFS_SAVED;
+-    } else if (r[1] == SP_INIT_ABSENT) {
+-        ui->prefs_status = PREFS_PENDING; ui->prefs_dirty = 1;   /* comme le module de GPT : rien n'est écrit sans demande */
+-    } else {
+-        logp("fichier refusé : ", sp_state_name(r[1]));
+-        ui->prefs_status = PREFS_ERROR;                          /* le travailleur n'écrira pas pendant cette vie */
++    if (panel_prefs_worker_init(ui, r[1], r + 8, SP_EPPF) < 0) {
++        dead(p, ui, "état initial ou EPPF refusé"); return -1;
+     }
++    p->last_state = r[1];
+     int fl = fcntl(p->rfd, F_GETFL);
+     if (fl < 0 || fcntl(p->rfd, F_SETFL, fl | O_NONBLOCK)) { dead(p, ui, "O_NONBLOCK"); return -1; }
+     logp("travailleur prêt : ", sp_state_name(r[1]));
+@@ -96,38 +101,21 @@
+ static void on_resp(SatPrefs *p, PanelState *ui, const uint8_t *r) {
+     uint32_t seq = sp_seq(r);
+     if (r[0] != SP_RESP || !sp_reserved_ok(r)) { dead(p, ui, "réponse invalide"); return; }
+-    p->last_state = r[1];
+-    if (!p->in_flight || seq != p->sent_seq) {
+-        /* ACK ancien ou remplacé : n'efface RIEN */
+-        p->stale_acks++;
+-        if (r[1] != SP_SUPERSEDED) logp("acquittement ignoré (numéro ancien) : ", sp_state_name(r[1]));
+-        return;
+-    }
+-    switch (r[1]) {
+-    case SP_PENDING_QUOTA:
+-        p->quota_waits++; ui->prefs_status = PREFS_PENDING;    /* toujours en vol : le travailleur écrira plus tard */
+-        return;
+-    case SP_OK_SAVED: case SP_OK_UNCHANGED: {
+-        p->in_flight = 0; p->acks++;
+-        uint8_t now[SP_EPPF];
+-        if (panel_prefs_encode(ui, now) == 0 && !memcmp(now, p->sent, SP_EPPF)) {
+-            ui->prefs_dirty = 0; ui->prefs_status = PREFS_SAVED;
+-        } else {
+-            ui->prefs_status = PREFS_PENDING;                    /* modifié depuis l'envoi : reste à sauvegarder */
+-        }
+-        return;
+-    }
+-    default:
+-        p->in_flight = 0;
+-        logp("sauvegarde refusée : ", sp_state_name(r[1]));
+-        ui->prefs_status = PREFS_ERROR; ui->prefs_dirty = 1;
+-    }
++    int result = panel_prefs_worker_response(ui, r[1], seq, p->sent_seq,
++                                              p->in_flight, p->sent);
++    if (result == 0) { p->stale_acks++; return; }
++    if (result < 0) { dead(p, ui, "état de réponse invalide"); return; }
++    p->last_state = r[1]; /* uniquement après validation de la séquence */
++    if (r[1] == SP_PENDING_QUOTA) { p->quota_waits++; return; }
++    p->in_flight = 0;
++    if (r[1] == SP_OK_SAVED || r[1] == SP_OK_UNCHANGED) p->acks++;
++    else logp("sauvegarde refusée : ", sp_state_name(r[1]));
+ }
+ 
+ void sat_prefs_step(SatPrefs *p, PanelState *ui, short revents) {
+     /* travailleur absent ou arrêté : l'interface ne doit jamais afficher « en attente »
+      * comme si une sauvegarde allait venir */
+-    if (!p->alive) { if (p->configured) { ui->prefs_save_requested = 0; if (ui->prefs_dirty) ui->prefs_status = PREFS_ERROR; } return; }
++    if (!p->alive) { if (p->configured) panel_prefs_worker_dead(ui); return; }
+     if (revents & (POLLIN | POLLHUP | POLLERR)) {
+         for (;;) {
+             uint8_t r[SP_REC]; ssize_t n = read(p->rfd, r, SP_REC);
+@@ -139,19 +127,19 @@
+     }
+     /* mêmes conditions que le module de GPT : jamais pendant un contact, un PTT ou un chat */
+     if (!ui->prefs_save_requested || ui->pointer_down || ui->pressing || ui->chat_send_armed || ui->chat_phase == CHAT_BUSY) return;
+-    if (ui->prefs_status == PREFS_ERROR && p->last_state >= SP_E_VERSION && p->last_state <= SP_E_STALE) {
++    if (!panel_prefs_can_save(ui)) {
+         ui->prefs_save_requested = 0; return;                    /* fichier refusé : pas de nouvelle tentative */
+     }
+     uint8_t rec[SP_EPPF];
+     ui->prefs_save_requested = 0;
+-    if (panel_prefs_encode(ui, rec) < 0) { ui->prefs_status = PREFS_ERROR; return; }
++    if (panel_prefs_encode(ui, rec) < 0) { ui->prefs_status = PREFS_INVALID; return; }
+     if (p->in_flight && !memcmp(rec, p->sent, SP_EPPF)) return;   /* déjà en route */
+     uint8_t r[SP_REC]; p->seq++; if (!p->seq) p->seq = 1;
+     sp_pack(r, SP_SAVE, 0, p->seq, rec, 0, 0);
+     ssize_t w; do w = write(p->wfd, r, SP_REC); while (w < 0 && errno == EINTR);
+     if (w != SP_REC) { dead(p, ui, "écriture du canal"); return; }
+     p->in_flight = 1; p->sent_seq = p->seq; memcpy(p->sent, rec, SP_EPPF);
+-    ui->prefs_status = PREFS_PENDING;
++    panel_prefs_worker_sent(ui);
+ }
+ 
+ void sat_prefs_stop(SatPrefs *p) { dead(p, NULL, "arrêt demandé"); p->configured = 0; }
+--- a/experiments/claude-satellite/prefsd/test_prefsd.c
++++ b/experiments/claude-satellite/prefsd/test_prefsd.c
+@@ -41,7 +41,7 @@
+ }
+ static void start(SatPrefs *p, PanelState *ui, const char *worker_args) {
+     (void)worker_args; panel_init(ui, 1);
+-    CHECK(sat_prefs_start(p, ui, W, dir, 2000) == 0 || ui->prefs_status == PREFS_ERROR);
++    CHECK(sat_prefs_start(p, ui, W, dir, 2000) == 0 || !panel_prefs_can_save(ui));
+ }
+ static void bump(PanelState *ui) { PanelPowerPrefs v = ui->screen[ui->room]; v.active_pct = v.active_pct >= 95 ? 50 : v.active_pct + 5;
+     if (v.dim_pct > v.active_pct) v.dim_pct = v.active_pct;
+@@ -140,7 +140,7 @@
+         else { int fd = open(file, O_WRONLY | O_CREAT | O_EXCL, 0600); CHECK(fd >= 0 && write(fd, a, 64) == 64); close(fd); if (k == 2) CHECK(!chmod(file, 0644)); }
+         uint8_t ref[64]; int fd = open(file, O_RDONLY); ssize_t n = fd >= 0 ? read(fd, ref, 64) : -1; if (fd >= 0) close(fd);
+         SatPrefs p; PanelState ui; panel_init(&ui, 1);
+-        CHECK(sat_prefs_start(&p, &ui, W, dir, 2000) == -1 && p.last_state == want[k] && ui.prefs_status == PREFS_ERROR);
++        CHECK(sat_prefs_start(&p, &ui, W, dir, 2000) == -1 && p.last_state == want[k] && !panel_prefs_can_save(&ui));
+         save(&p, &ui); CHECK(!p.in_flight);                                   /* aucune tentative */
+         uint8_t now[64]; fd = open(file, O_RDONLY); ssize_t m = fd >= 0 ? read(fd, now, 64) : -1; if (fd >= 0) close(fd);
+         CHECK(m == n && (n < 0 || !memcmp(now, ref, (size_t)n)));
+@@ -153,7 +153,7 @@
+     struct stat sb; if (stat("/dev/shm", &sb) || !S_ISDIR(sb.st_mode)) { puts("T9 : /dev/shm absent, ignoré"); return; }
+     char d[64]; snprintf(d, sizeof d, "/dev/shm/eppfd-XXXXXX"); CHECK(mkdtemp(d)); CHECK(!chmod(d, 0700));
+     SatPrefs p; PanelState ui; panel_init(&ui, 1);
+-    CHECK(sat_prefs_start(&p, &ui, W, d, 2000) == -1 && p.last_state == SP_E_UNSAFE && ui.prefs_status == PREFS_ERROR);
++    CHECK(sat_prefs_start(&p, &ui, W, d, 2000) == -1 && p.last_state == SP_E_UNSAFE && ui.prefs_status == PREFS_UNSAFE);
+     sat_prefs_stop(&p);
+     int fd = open(d, O_RDONLY | O_DIRECTORY); CHECK(fd >= 0); char buf[256]; (void)buf; close(fd);
+     CHECK(!rmdir(d));                                                     /* rmdir réussit : dossier resté vide */
+@@ -165,7 +165,7 @@
+     CHECK(kill(p.pid, SIGKILL) == 0); msleep(100);
+     struct pollfd pf = {sat_prefs_fd(&p), POLLIN, 0}; CHECK(poll(&pf, 1, 1000) > 0);
+     sat_prefs_step(&p, &ui, pf.revents);
+-    CHECK(!p.alive && ui.prefs_status == PREFS_ERROR && sat_prefs_fd(&p) == -1);
++    CHECK(!p.alive && ui.prefs_status == PREFS_UNAVAILABLE && sat_prefs_fd(&p) == -1);
+     save(&p, &ui); CHECK(!p.in_flight);
+     rmdirp();
+     puts("T8 : travailleur tué → état d'erreur, aucune requête ensuite");
