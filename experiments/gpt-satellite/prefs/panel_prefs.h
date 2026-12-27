@@ -10,6 +10,26 @@ int panel_prefs_encode(const PanelState *ui,uint8_t out[PANEL_PREFS_BYTES]);
  * Load only into a freshly initialized UI before starting input/network. */
 int panel_prefs_decode(PanelState *ui,const uint8_t *bytes,size_t n);
 
+/* Local worker status codes, synchronized with Claude's sat_prefs_ipc.h.
+ * The transport validates framing and owns the in-flight sequence/snapshot.
+ * No disk, network, time, or microphone access in these helpers. */
+typedef enum {
+    PP_SAVED=1, PP_UNCHANGED, PP_QUOTA, PP_SUPERSEDED, PP_INVALID, PP_IO,
+    PP_VERSION, PP_CORRUPT, PP_UNSAFE, PP_UNCERTAIN, PP_STALE,
+    PP_ABSENT, PP_LOADED
+} PanelPrefsWorkerCode;
+/* Startup only. LOADED requires a valid EPPF record. Returns 0 accepted
+ * (including explicit refusal), -1 invalid protocol/record. */
+int panel_prefs_worker_init(PanelState *ui,unsigned code,const uint8_t *record,size_t n);
+/* Called only after an entire local SAVE record was sent successfully. */
+void panel_prefs_worker_sent(PanelState *ui);
+/* Returns 0 for an old/unexpected sequence, 1 for accepted response, -1
+ * for protocol error. An ACK commits ONLY the exact matching snapshot.
+ * A quota notification does not finish the in-flight request. */
+int panel_prefs_worker_response(PanelState *ui,unsigned code,uint32_t seq,
+                                uint32_t sent_seq,int in_flight,
+                                const uint8_t sent[PANEL_PREFS_BYTES]);
+void panel_prefs_worker_dead(PanelState *ui);
 #define PANEL_PREFS_FILE "panel-prefs.bin"
 #define PANEL_PREFS_TEMP "panel-prefs.tmp"
 typedef struct {

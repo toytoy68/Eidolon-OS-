@@ -13,7 +13,12 @@ typedef struct {
     unsigned active_pct, dim_pct;
     uint32_t dim_ms, off_ms;
 } PanelPowerPrefs;
-typedef enum { PREFS_RAM, PREFS_PENDING, PREFS_SAVED, PREFS_ERROR } PanelPrefsStatus;
+typedef enum {
+    PREFS_RAM, PREFS_PENDING, PREFS_SAVED, PREFS_ERROR,
+    PREFS_SAVING, PREFS_QUOTA, PREFS_VERSION, PREFS_CORRUPT,
+    PREFS_UNSAFE, PREFS_UNCERTAIN, PREFS_STALE, PREFS_UNAVAILABLE,
+    PREFS_INVALID, PREFS_STATUS_COUNT
+} PanelPrefsStatus;
 typedef enum { SCREEN_ACTIVE_LEVEL, SCREEN_DIM_LEVEL, SCREEN_DIM_DELAY, SCREEN_OFF_DELAY, SCREEN_CONTROL_COUNT } PanelScreenControl;
 typedef enum { W_SOLAR, W_HOUSE, W_BATTERY, W_ALERTS, W_TEMP, W_HUMIDITY, W_MEDIA, W_REMINDERS, W_COUNT } PanelWidget;
 /* Chat uses fixed RAM only. UTF-8 byte limits (not codepoint counts). */
@@ -100,6 +105,9 @@ int panel_set_screen(PanelState *s, int room, PanelPowerPrefs prefs);
 /* Store/host consumes this request after local editing, never from network.
  * Without a permitted store the settings remain in RAM. */
 void panel_request_prefs_save(PanelState *s);
+/* Block further writes after a permanent refusal; local edits still work. */
+int panel_prefs_can_save(const PanelState *s);
+const char *panel_prefs_status_text(PanelPrefsStatus status);
 PanelRect panel_screen_settings_rect(int w,int h);
 PanelRect panel_screen_back_rect(int w,int h);
 PanelRect panel_screen_adjust_rect(int w,int h,int control,int increment);
