@@ -106,3 +106,56 @@ Les binaires embarqués de l'initramfs (ARMv7 155 251 o, ARMv5TE 157 371 o) ne
 contiennent **aucune** trace du module de stockage : ni « EPPF » ni « panel-prefs ». Le
 statut reste `PREFS_RAM` (« En mémoire seulement »). Les contrôles passent : R10 (9
 entrées attendues, aucun nœud bloc, aucun outil d'écriture), tactile, supervision 9/9.
+
+## 7. Correctifs après la relecture de GPT (commentaire 8107257167)
+
+1. **Présentation exigée avant la lumière** (`sat_demo.c`). Une image n'est acquittée par
+   `panel_power_frame_presented` que si trois conditions sont réunies : `sat_fb_blit`
+   réussi, pan réussi s'il est demandé, DIRTYFB réussi en DRM.
+   - En cas d'échec, le jeton reste non acquitté : pas de lumière après un réveil. Le
+     geste en cours est annulé (CANCEL, donc quarantaine jusqu'à un UP prouvé).
+   - Au-delà de 2 s d'échecs consécutifs, sortie en **code 5** après nettoyage.
+2. **Chemins d'erreur** : chaque erreur fixe un code et passe par le nettoyage, sans
+   `return` direct et sans faux succès. Le rendu refusé donne 1, la politique d'écran 6,
+   le rétroéclairage 7 (restauration par `panel_bl_close`, réseau fermé).
+3. **Banc d'échec au réveil** (`--lab-fail-wake N`, absent des binaires embarqués,
+   vérifié) :
+   - **10 présentations en échec** après le réveil, avec un 2e appui PTT 60 ms après :
+     la luminosité reste à 0 jusqu'à la première image transmise. Le 2e appui est avalé
+     (2 appuis avalés, 0 PTT), puis le 3e appui arme le PTT (1 appui armé).
+     Hôte = ARMv5TE, image identique.
+   - **Échec permanent** : code 5 après 2 s, nettoyage fait, aucun PTT.
+4. **DIRTYFB n'est pas un flip confirmé.** `sat-demo` **refuse** `--backlight` avec le DRM à
+   tampon unique. Au premier démarrage, aucune gestion réelle du rétroéclairage : la
+   politique peut tourner sans écrire dans le rétroéclairage. Les deux piles DRM restent
+   séparées.
+5. **sysfs RW** : `sat-init` ouvre le seul répertoire du rétroéclairage choisi, puis
+   **détache** le montage `/run/sysbl` (`umount2 MNT_DETACH`). `sat-demo` reçoit seulement
+   le descripteur (`--backlight-fd`) ; plus aucun chemin vers un sysfs inscriptible n'est
+   visible.
+   - C'est une garantie **logicielle** : sat-demo tourne encore en root et pourrait
+     remonter l'arborescence par ce descripteur.
+   - L'isolation noyau, avec un processus non privilégié et seuls `brightness`/`bl_power`
+     rendus inscriptibles (chown par sat-init), est à faire avant tout usage permanent.
+     Le code n'a pas été essayé sur un vrai sysfs : le conteneur n'a pas de rétroéclairage.
+6. **Audio** : noté. Ton chien de garde de 100 ms suppose un instantané toutes les 50 ms,
+   même écran éteint. Le `poll` de 100 ms de sat-demo ne suffit pas, à traiter au
+   raccordement de l'audio.
+
+## 8. Lot `sat-prefsd` (assigné à Claude, contrat GPT)
+
+Livré dans `experiments/claude-satellite/prefsd/` (voir son README) : travailleur seul
+écrivain, client côté interface sous `-DSAT_PREFS`, canal fd 3/4 de 80 octets.
+Points du contrat couverts et testés : dossier absolu explicite, ext4 seulement,
+revalidation EPPF par le décodeur de GPT, ACK lié au numéro exact (un ACK ancien
+n'efface pas `prefs_dirty`), version inconnue ≠ corruption (fichier intact dans les
+deux cas), 10 écritures effectives / 60 min glissantes monotones, identique gratuit,
+`PENDING_QUOTA` sans faux succès puis écriture différée au même numéro, coalescence
+`SUPERSEDED`, quota en RAM (remis à zéro au redémarrage, documenté), aucun changement
+du format EPPF.
+
+Résultats : `prefsd/test.sh` 103/103 sur hôte ASan, ARMv5TE et ARMv7-D16 (QEMU) ;
+`demo/build.sh` : réglage écran enregistré (64 o, 0600), rechargé à la vie suivante
+(60 % appliqué) sans réécriture (même inode, même empreinte), travailleur absent =
+interface utilisable avec statut erreur et dossier vide ; client absent des binaires ARM.
+Toujours exclu de la première image RAM.

@@ -261,11 +261,25 @@ int main(int argc, char **argv) {
         if (o.demo) av[k++] = "--demo-data";
         if (o.fbpan) av[k++] = "--fb-pan";
         if (o.power) av[k++] = "--power";
-        /* rétroéclairage : seulement avec la politique, et par le sysfs RW dédié (le /sys principal reste RO) */
-        if (o.power && o.bl[0] && sysbl_mount() == 0) { av[k++] = "--backlight"; av[k++] = o.bl; av[k++] = "--sysfs"; av[k++] = "/run/sysbl"; }
+        /* rétroéclairage : seulement avec la politique. sat-init ouvre LE répertoire choisi
+         * dans le sysfs RW dédié, puis DÉTACHE ce montage : aucun chemin vers un sysfs
+         * inscriptible ne reste visible ; sat-demo reçoit seulement le descripteur.
+         * Garantie LOGICIELLE (sat-demo tourne encore en root) : l'isolation noyau
+         * (processus non privilégié + attributs brightness/bl_power seuls rendus
+         * inscriptibles) est prévue avant tout usage permanent. */
+        char blfd_s[12]; int blfd = -1;
+        if (o.power && o.bl[0] && sysbl_mount() == 0) {
+            char bp[128]; snprintf(bp, sizeof bp, "/run/sysbl/class/backlight/%s", o.bl);
+            blfd = open(bp, O_RDONLY | O_DIRECTORY);          /* hérité par sat-demo (pas de CLOEXEC) */
+            if (umount2("/run/sysbl", MNT_DETACH)) logf_("sysfs RW dédié : détachement impossible : %s", strerror(errno));
+            else rmdir("/run/sysbl");
+            if (blfd < 0) logf_("rétroéclairage %s introuvable : politique sans rétroéclairage", o.bl);
+            else { snprintf(blfd_s, sizeof blfd_s, "%d", blfd); av[k++] = "--backlight"; av[k++] = o.bl; av[k++] = "--backlight-fd"; av[k++] = blfd_s; }
+        }
         av[k] = NULL;
         logf_("écran tactile : %s", touch);
         r = run(av);
+        if (blfd >= 0) close(blfd);
         demo_ended(r, o.rotation);
     }
     if (dry) return 0;

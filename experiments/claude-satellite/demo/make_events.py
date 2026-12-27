@@ -32,7 +32,7 @@ def raw(v, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--event-size", type=int, choices=(16, 24), required=True)
-    ap.add_argument("--scenario", choices=("base", "veille"), default="base")
+    ap.add_argument("--scenario", choices=("base", "veille", "veille-ptt", "prefs"), default="base")
     ap.add_argument("out")
     a = ap.parse_args()
     fmt = "<IIHHi" if a.event_size == 16 else "<QQHHi"
@@ -54,6 +54,32 @@ def main():
             ev(EV_SYN, SYN_REPORT, 0)
 
     tid = 10
+    if a.scenario == "prefs":
+        # Bienvenue → Personnaliser → Réglages écran → luminosité active −5 → Enregistrer,
+        # puis −5 et retour Bienvenue (sauvegarde demandée par la navigation, coalescée)
+        for x, y in [(92, 436), (699, 93), (661, 380), (56, 248), (690, 380)]:
+            down(x, y, tid); idle(3); up(); idle(10); tid += 1
+        idle(50)
+        for x, y in [(56, 248), (92, 436)]:
+            down(x, y, tid); idle(3); up(); idle(10); tid += 1
+        idle(100)
+        with open(a.out, "wb") as f:
+            f.write(b"".join(evs))
+        print("%d événements, %d octets" % (len(evs), len(evs) * a.event_size))
+        return
+    if a.scenario == "veille-ptt":
+        # page Parler, extinction, tape de réveil sur le PTT, 2e appui PTT 60 ms après
+        # (présentations en échec, banc --lab-fail-wake), 3e appui PTT maintenu après
+        down(400, 436, tid); idle(3); up(); idle(4); tid += 1
+        idle(4 * (640000 // 20))
+        down(400, 328, tid); idle(3); up(); tid += 1          # réveil
+        down(400, 328, tid); idle(3); up(); tid += 1          # pendant les échecs : avalé
+        idle(4 * 40)                                          # 800 ms
+        down(400, 328, tid); idle(12)                         # PTT réel, maintenu
+        with open(a.out, "wb") as f:
+            f.write(b"".join(evs))
+        print("%d événements, %d octets" % (len(evs), len(evs) * a.event_size))
+        return
     if a.scenario == "veille":
         idle(4 * (640000 // 20))                   # 640 s
         down(400, 436, tid); idle(3); up(); idle(4 * 25); tid += 1   # réveil, puis 500 ms
