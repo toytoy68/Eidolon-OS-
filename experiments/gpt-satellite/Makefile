@@ -89,3 +89,11 @@ build/test-pcm-linux: tests/test_pcm_linux.c audio/panel_pcm_linux.c $(AUDIO_HEA
 audio-test: build/test-audio build/test-pcm-linux
 	./build/test-audio
 	./build/test-pcm-linux
+
+# Local preference status contract; no worker process or file access.
+.PHONY: prefs-worker-test
+build/test-prefs-worker: tests/test_prefs_worker.c prefs/panel_prefs.c prefs/panel_prefs.h ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
+	$(CC) $(CFLAGS) tests/test_prefs_worker.c prefs/panel_prefs.c ui/panel.c -o $@
+prefs-worker-test: build/test-prefs-worker
+	./build/test-prefs-worker
+test: prefs-worker-test
