@@ -53,3 +53,59 @@ int panel_prefs_decode(PanelState *ui,const uint8_t *rec,size_t n){
     ui->prefs_dirty=0;ui->prefs_save_requested=0;
     return 0;
 }
+
+static PanelPrefsStatus worker_error(unsigned code){
+    switch(code){
+    case PP_INVALID:return PREFS_INVALID;
+    case PP_IO:return PREFS_ERROR;
+    case PP_VERSION:return PREFS_VERSION;
+    case PP_CORRUPT:return PREFS_CORRUPT;
+    case PP_UNSAFE:return PREFS_UNSAFE;
+    case PP_UNCERTAIN:return PREFS_UNCERTAIN;
+    case PP_STALE:return PREFS_STALE;
+    default:return PREFS_UNAVAILABLE;
+    }
+}
+int panel_prefs_worker_init(PanelState *ui,unsigned code,const uint8_t *record,size_t n){
+    if(!ui)return -1;
+    if(code==PP_LOADED){
+        if(panel_prefs_decode(ui,record,n))return -1;
+        ui->prefs_status=PREFS_SAVED;return 0;
+    }
+    if(code==PP_ABSENT){
+        ui->prefs_status=PREFS_PENDING;ui->prefs_dirty=1;ui->prefs_save_requested=0;return 0;
+    }
+    if(code<PP_INVALID||code>PP_STALE)return -1;
+    /* A refusal at startup never permits writing to an unverified store. */
+    ui->prefs_status=(code==PP_INVALID||code==PP_IO)?PREFS_UNAVAILABLE:worker_error(code);
+    ui->prefs_dirty=1;ui->prefs_save_requested=0;return 0;
+}
+void panel_prefs_worker_sent(PanelState *ui){
+    if(!ui||!panel_prefs_can_save(ui))return;
+    ui->prefs_status=PREFS_SAVING;ui->prefs_dirty=1;
+}
+int panel_prefs_worker_response(PanelState *ui,unsigned code,uint32_t seq,
+                                uint32_t sent_seq,int in_flight,const uint8_t sent[PANEL_PREFS_BYTES]){
+    if(!ui)return -1;
+    if(!in_flight||!seq||seq!=sent_seq)return 0;
+    if(code<PP_SAVED||code>PP_STALE||!sent||!panel_prefs_can_save(ui))return -1;
+    uint8_t current[PANEL_PREFS_BYTES];
+    int same=panel_prefs_encode(ui,current)==0&&!memcmp(current,sent,sizeof current);
+    if(code==PP_SAVED||code==PP_UNCHANGED){
+        ui->prefs_status=same?PREFS_SAVED:PREFS_PENDING;ui->prefs_dirty=!same;
+        if(same)ui->prefs_save_requested=0;
+    }else if(code==PP_QUOTA||code==PP_SUPERSEDED){
+        ui->prefs_status=(code==PP_QUOTA&&same)?PREFS_QUOTA:PREFS_PENDING;
+        ui->prefs_dirty=1;
+    }else{
+        ui->prefs_status=worker_error(code);ui->prefs_dirty=1;
+        if(!panel_prefs_can_save(ui))ui->prefs_save_requested=0;
+    }
+    return 1;
+}
+void panel_prefs_worker_dead(PanelState *ui){
+    if(!ui)return;
+    /* Preserve an earlier permanent refusal, rather than hide its cause. */
+    if(panel_prefs_can_save(ui)||ui->prefs_status==PREFS_RAM)ui->prefs_status=PREFS_UNAVAILABLE;
+    ui->prefs_dirty=1;ui->prefs_save_requested=0;
+}
