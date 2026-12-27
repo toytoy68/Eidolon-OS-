@@ -289,12 +289,44 @@ static void pet_cancel_greet(PanelState*s){
     if(s->pet_pause_ms>=remaining)s->pet_pause_ms-=remaining;
     s->pet_greet_until=0;
 }
+int panel_prefs_can_save(const PanelState*s){
+    if(!s)return 0;
+    switch(s->prefs_status){
+    case PREFS_PENDING:case PREFS_SAVING:case PREFS_QUOTA:case PREFS_SAVED:
+    case PREFS_ERROR:case PREFS_INVALID:return 1;
+    default:return 0;
+    }
+}
+const char *panel_prefs_status_text(PanelPrefsStatus status){
+    switch(status){
+    case PREFS_RAM:return "En mémoire seulement";
+    case PREFS_PENDING:return "Modifications à enregistrer";
+    case PREFS_SAVED:return "Préférences enregistrées";
+    case PREFS_SAVING:return "Sauvegarde en cours";
+    case PREFS_QUOTA:return "En attente (quota atteint)";
+    case PREFS_VERSION:return "Version incompatible";
+    case PREFS_CORRUPT:return "Fichier abîmé, conservé";
+    case PREFS_UNSAFE:return "Stockage non sûr";
+    case PREFS_UNCERTAIN:return "Écriture non confirmée";
+    case PREFS_STALE:return "Fichier modifié ailleurs";
+    case PREFS_UNAVAILABLE:return "Sauvegarde indisponible";
+    case PREFS_INVALID:return "Préférences refusées";
+    default:return "Sauvegarde non confirmée";
+    }
+}
+static uint16_t prefs_color(PanelPrefsStatus status){
+    switch(status){
+    case PREFS_SAVED:return TEAL;
+    case PREFS_PENDING:case PREFS_RAM:case PREFS_SAVING:return DIM;
+    default:return WARN;
+    }
+}
 static void prefs_changed(PanelState*s){
     s->prefs_dirty=1;
-    if(s->prefs_status!=PREFS_RAM)s->prefs_status=PREFS_PENDING;
+    if(panel_prefs_can_save(s))s->prefs_status=PREFS_PENDING;
 }
 void panel_request_prefs_save(PanelState*s){
-    if(s&&s->prefs_status!=PREFS_RAM)s->prefs_save_requested=1;
+    if(panel_prefs_can_save(s))s->prefs_save_requested=1;
 }
 int panel_screen_prefs_valid(PanelPowerPrefs p){
     return p.active_pct>=1&&p.active_pct<=100&&p.dim_pct>=1&&p.dim_pct<=p.active_pct&&
@@ -690,7 +722,7 @@ static void customize(PanelSurface s,const PanelState*st){
         rounded(s,x+160,y+9,15,15,4,on?TEAL:EDGE);
         if(on){line(s,x+163,y+16,x+167,y+20,2,BG);line(s,x+167,y+20,x+172,y+12,2,BG);}
     }
-    text(s,20,374,st->prefs_status==PREFS_ERROR?"Sauvegarde non confirmée":st->prefs_status==PREFS_SAVED?"Préférences enregistrées":st->prefs_status==PREFS_PENDING?"Modifications à enregistrer":selected==4?"Retirer une information pour en ajouter une.":"Toucher une tuile pour la modifier.",&small_font,DIM,BG);
+    text(s,20,374,st->prefs_status==PREFS_RAM?(selected==4?"Retirer une information pour en ajouter une.":"Toucher une tuile pour la modifier."):panel_prefs_status_text(st->prefs_status),&small_font,prefs_color(st->prefs_status),BG);
     rounded(s,542,365,238,29,9,DARK);
     icon(s,4,563,379,TEAL,DARK);ct(s,576,367,190,"Écran et veille",&medium_font,TEAL,DARK);
 }
@@ -729,12 +761,12 @@ static void screen_settings(PanelSurface s,const PanelState*st){
         ct(s,x+12,y+41,48,"-",&title_font,TEAL,CARD2);ct(s,x+310,y+41,48,"+",&title_font,TEAL,CARD2);
         ct(s,x+66,y+41,238,value,&title_font,TEAL,CARD);
     }
-    const char *state=st->prefs_status==PREFS_RAM?"En mémoire seulement":st->prefs_status==PREFS_ERROR?"Sauvegarde non confirmée":st->prefs_status==PREFS_SAVED?"Préférences enregistrées":"Modifications à enregistrer";
-    text(s,20,374,state,&small_font,st->prefs_status==PREFS_ERROR?WARN:DIM,BG);
+    text(s,20,374,panel_prefs_status_text(st->prefs_status),&small_font,prefs_color(st->prefs_status),BG);
     int always=!p.dim_ms&&!p.off_ms;rounded(s,390,365,200,29,9,always?DARK:CARD2);
     ct(s,390,367,200,"Toujours allumé",&medium_font,always?TEAL:TEXT,always?DARK:CARD2);
-    uint16_t save=st->prefs_status==PREFS_RAM?CARD2:TEAL;
-    rounded(s,600,365,180,29,9,save);ct(s,600,367,180,"Enregistrer",&medium_font,st->prefs_status==PREFS_RAM?DIM:BG,save);
+    int writable=panel_prefs_can_save(st);
+    uint16_t save=writable?TEAL:CARD2;
+    rounded(s,600,365,180,29,9,save);ct(s,600,367,180,"Enregistrer",&medium_font,writable?BG:DIM,save);
 }
 
 /* Wrap at UTF-8 scalar boundaries (prefer spaces). We only store two
