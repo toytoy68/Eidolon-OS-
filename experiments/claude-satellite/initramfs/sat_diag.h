@@ -47,8 +47,7 @@ static void bl_set(int v) {
     close(fd);
 }
 static void diag_bl_init(void) {
-    mkdir("/run", 0755); mkdir("/run/sysbl", 0755);
-    if (mount("sysfs", "/run/sysbl", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) { logf_("diag : sysfs RW : %s", strerror(errno)); return; }
+    if (sysbl_mount()) return;
     DIR *d = opendir("/run/sysbl/class/backlight");
     if (!d) { logf_("diag : %s", "aucun rétroéclairage dans /sys/class/backlight"); return; }
     struct dirent *e; char name[256] = "";

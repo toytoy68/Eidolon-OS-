@@ -20,7 +20,8 @@ CC="$S/$P/bin/musl-cc"; CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffun
 # variantes -lab : uniquement pour les essais hors PID 1 de ce script.
 for v in "" -lab; do D=""; [ -n "$v" ] && D="-DSAT_LAB"
   $CC $CF $D -I"$X/hal" "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" -o "$OUT/sat-init$v-$P"
-  $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" "$X/demo/sat_demo.c" -o "$OUT/sat-demo$v-$P"
+  PWS=""; [ -f "$UI/../power/panel_power.c" ] && PWS="-DSAT_POWER $UI/../power/panel_power.c $UI/../power/panel_backlight.c $UI/../power/panel_backlight_linux.c"
+  $CC $CF $D -I"$UI" -I"$X/hal" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" "$X/demo/sat_demo.c" $PWS -o "$OUT/sat-demo$v-$P"
 done
 $CC $CF -Wno-unused-parameter "$X/probe/sat-probe.c" -o "$OUT/sat-probe-$P"
 # choix du tactile (profils GT-N5110 : stylet et touches exclus) — test sur la cible émulée

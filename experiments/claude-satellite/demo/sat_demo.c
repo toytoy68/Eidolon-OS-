@@ -23,6 +23,12 @@
 #include "sat_hal.h"
 #include "sat_hal_linux.h"
 #include "sat_hal_drm.h"
+#ifdef SAT_POWER
+/* Politique d'écran de GPT (PR #11/#12) : PanelState.screen est la SEULE source des
+ * profils ; la HAL ne garde aucune copie. Compilée seulement si l'UI la fournit. */
+#include "../power/panel_power.h"
+#include "../power/panel_backlight.h"
+#endif
 #ifdef SAT_DEMO_NET
 #include "sat_netui.h"
 #endif
@@ -80,6 +86,7 @@ static void stats_print(const Stats *s, const char *when) {
 int main(int argc, char **argv) {
     const char *fb_path = NULL, *in_path = NULL, *sim = NULL, *events = NULL, *out = NULL, *clk = NULL;
     int rotation = 0, demo = 0, seconds = 0, fbpan = 0, pan_warned = 0;
+    int power_on = 0; const char *bl_name = NULL, *bl_sysfs = "/sys"; (void)power_on; (void)bl_name; (void)bl_sysfs;
     SatCalib cal; memset(&cal, 0, sizeof cal); cal.move_threshold = 2;
 #ifdef SAT_DEMO_NET
     SatNetCfg ncfg; memset(&ncfg, 0, sizeof ncfg); ncfg.worker = "/bin/sat-netd"; ncfg.setup_ms = 20000;
@@ -109,6 +116,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--invert-y")) cal.invert_y = 1;
         else if (!strcmp(a, "--demo-data")) demo = 1;
         else if (!strcmp(a, "--fb-pan")) fbpan = 1;
+#ifdef SAT_POWER
+        else if (!strcmp(a, "--power")) power_on = 1;
+        else if (!strcmp(a, "--backlight") && v) bl_name = argv[++i];
+        else if (!strcmp(a, "--sysfs") && v) bl_sysfs = argv[++i];
+#endif
 #ifdef SAT_DEMO_NET
         else if (!strcmp(a, "--net") && i + 7 < argc) {   /* IPv4 PORT NOM CA CERT CLÉ SPKI */
             net = 1; ncfg.ip = argv[++i]; ncfg.port = argv[++i]; ncfg.name = argv[++i];
@@ -128,6 +140,9 @@ int main(int argc, char **argv) {
      * sans ioctl evdev ; --sim-fb + --events + --out : rejeu déterministe. */
     int live_sim = simulate && in_path;
     if (simulate && fbpan) return usage();   /* pan : vrai framebuffer seulement */
+#ifdef SAT_POWER
+    if (bl_name && (simulate || !power_on)) return usage();   /* rétroéclairage : vrai écran et --power */
+#endif
     if (simulate ? fb_path || (live_sim ? events != NULL : !(events && out)) : !(fb_path && in_path)) return usage();
 #ifdef SAT_DEMO_NET
     /* réseau : boucle temps réel seulement, jamais avec des données synthétiques */
@@ -240,6 +255,34 @@ int main(int argc, char **argv) {
             panel_set_clock(&st, c)) { fprintf(stderr, "horloge invalide\n"); return 2; }
     }
 
+#ifdef SAT_POWER
+    PanelPower pw; memset(&pw, 0, sizeof pw);
+    PanelBacklight bl; memset(&bl, 0, sizeof bl); int blfd = -1;
+    unsigned pw_changes = 0, pw_last = 1000, pw_swallowed = 0; int pw_prev_phase = -1;
+    if (power_on) {
+        if (bl_name) {
+            /* entrée de classe EXPLICITE, sous le sysfs dédié fourni par sat-init ;
+             * instantané en lecture seule, aucune écriture avant la première image */
+            static const char ok[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:";
+            char bp[256];
+            if (!bl_name[0] || strlen(bl_name) > 64 || strspn(bl_name, ok) != strlen(bl_name) || bl_name[0] == '.' ||
+                snprintf(bp, sizeof bp, "%s/class/backlight/%s", bl_sysfs, bl_name) >= (int)sizeof bp) return usage();
+            blfd = open(bp, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (blfd < 0 || panel_bl_start(&bl, &panel_bl_linux_ops, &blfd) < 0) {
+                fprintf(stderr, "rétroéclairage %s : %s\n", bl_name, strerror(errno)); return 3; }
+        }
+        if (panel_power_init(&pw, &st, now, 1) < 0) { fprintf(stderr, "politique d'écran refusée\n"); return 2; }
+        fprintf(stderr, "[sat-demo] politique d'écran : pièce %d, actif %u %%, atténué %u %%, délais %u/%u ms%s\n",
+                (int)st.room, st.screen[st.room].active_pct, st.screen[st.room].dim_pct,
+                (unsigned)st.screen[st.room].dim_ms, (unsigned)st.screen[st.room].off_ms, bl_name ? "" : " (sans rétroéclairage)");
+    }
+#define UI_POINTER(x, y, e) do { if (power_on) { int was_fwd = pw.forwarding; \
+        if (panel_power_pointer(&pw, &st, lw, lh, (x), (y), (e), now) < 0) { fprintf(stderr, "politique d'écran en défaut\n"); stop = 1; } \
+        if ((e) == PANEL_DOWN && !pw.forwarding && !was_fwd) pw_swallowed++; } \
+        else panel_pointer(&st, lw, lh, (x), (y), (e), now); } while (0)
+#else
+#define UI_POINTER(x, y, e) panel_pointer(&st, lw, lh, (x), (y), (e), now)
+#endif
     signal(SIGINT, on_sig); signal(SIGTERM, on_sig);
     Stats stx = {0};
     uint64_t last_draw = 0;
@@ -281,19 +324,19 @@ int main(int argc, char **argv) {
             now = mono_ms();
             if (pr < 0 && errno != EINTR) { lost = 1; fprintf(stderr, "poll : %s\n", strerror(errno)); break; }
             if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) {   /* périphérique perdu */
-                SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
+                SatEvent c; if (sat_input_reset(&in, now, &c)) UI_POINTER(c.x, c.y, PANEL_CANCEL);
                 fprintf(stderr, "tactile perdu (poll 0x%x)\n", (unsigned)p.revents); lost = 1; break;
             }
             n = 0;
             if ((pr > 0 && (p.revents & POLLIN)) || sat_input_pending(&in)) {
                 n = sat_evdev_read(evfd, &in, now, ev, 16);
                 if (n < 0) {   /* périphérique perdu : CANCEL, puis arrêt propre */
-                    SatEvent c; if (sat_input_reset(&in, now, &c)) panel_pointer(&st, lw, lh, c.x, c.y, PANEL_CANCEL, now);
+                    SatEvent c; if (sat_input_reset(&in, now, &c)) UI_POINTER(c.x, c.y, PANEL_CANCEL);
                     fprintf(stderr, "tactile perdu : %s\n", strerror(errno)); lost = 1; break;
                 }
             }
             if (seconds > 0 && now - t0 >= (uint64_t)seconds * 1000u) break;
-            for (int i = 0; i < n; i++) { panel_pointer(&st, lw, lh, ev[i].x, ev[i].y, map(ev[i].type), now); dirty = 1; }
+            for (int i = 0; i < n; i++) { UI_POINTER(ev[i].x, ev[i].y, map(ev[i].type)); dirty = 1; }
             n = 0;
 #ifdef SAT_DEMO_NET
             /* réseau APRÈS le tactile : un échec réseau ne retarde jamais une annulation */
@@ -345,9 +388,18 @@ int main(int argc, char **argv) {
             }
 #endif
         }
-        for (int i = 0; i < n; i++) { panel_pointer(&st, lw, lh, ev[i].x, ev[i].y, map(ev[i].type), now); dirty = 1; }
+        for (int i = 0; i < n; i++) { UI_POINTER(ev[i].x, ev[i].y, map(ev[i].type)); dirty = 1; }
         panel_tick(&st, now);
-        if (dirty || now - last_draw >= 166) {      /* ≈ 6 Hz pour les animations */
+        unsigned interval = 166;                     /* ≈ 6 Hz pour les animations */
+#ifdef SAT_POWER
+        uint64_t gen = 0;
+        if (power_on) {
+            if (panel_power_tick(&pw, &st, now) < 0) { fprintf(stderr, "politique d'écran en défaut\n"); break; }
+            interval = panel_power_frame_interval(&pw);   /* 0 : écran éteint, aucun rendu */
+            gen = panel_power_frame_token(&pw);
+        }
+#endif
+        if (interval && (dirty || now - last_draw >= interval)) {
             uint64_t a = mono_us();
             if (panel_draw(&st, (PanelSurface){buf, lw, lh, lw})) { fprintf(stderr, "rendu refusé\n"); return 1; }
             uint64_t b = mono_us();
@@ -355,12 +407,27 @@ int main(int argc, char **argv) {
             if (fbpan && fbfd >= 0 && sat_fbdev_pan(fbfd) && !pan_warned) { fprintf(stderr, "[sat-demo] pan refusé : %s\n", strerror(errno)); pan_warned = 1; }
             if (use_drm && sat_drm_present(&drm) && !pan_warned) { fprintf(stderr, "[sat-demo] DIRTYFB refusé : %s\n", strerror(errno)); pan_warned = 1; }
             uint64_t c = mono_us();
+#ifdef SAT_POWER
+            /* image réellement présentée (blit + pan/dirty de CE tour) : autorise la lumière */
+            if (power_on && panel_power_frame_presented(&pw, &st, gen, now) < 0) { fprintf(stderr, "politique d'écran en défaut\n"); break; }
+#endif
             stx.n++; stx.draw_us += b - a; stx.blit_us += c - b;
             if (b - a > stx.draw_max) stx.draw_max = b - a;
             if (c - b > stx.blit_max) stx.blit_max = c - b;
             if (stx.n % 50 == 0) stats_print(&stx, "intermédiaire");
             last_draw = now; dirty = 0;
         }
+#ifdef SAT_POWER
+        if (power_on) {
+            unsigned want = panel_power_brightness(&pw, &st);
+            if (bl_name && panel_bl_apply(&bl, want) < 0) { fprintf(stderr, "rétroéclairage : %s\n", strerror(errno)); break; }
+            if (want != pw_last || (int)pw.phase != pw_prev_phase) {
+                if (want != pw_last) pw_changes++;
+                fprintf(stderr, "[sat-demo] écran : phase %d, luminosité %u %% (t=%llu ms)\n", (int)pw.phase, want, (unsigned long long)(now - t0));
+                pw_last = want; pw_prev_phase = (int)pw.phase;
+            }
+        }
+#endif
         if (st.pressing && !prev_press) presses++;
         prev_press = st.pressing;
         if (replay && eof) break;
@@ -378,6 +445,14 @@ int main(int argc, char **argv) {
         if (use_drm) (void)sat_drm_present(&drm);
     }
     stats_print(&stx, "fin");
+#ifdef SAT_POWER
+    if (power_on) {
+        fprintf(stderr, "[sat-demo] écran : %u changements de luminosité, %u appui(s) de réveil avalé(s), phase finale %d\n",
+                pw_changes, pw_swallowed, (int)pw.phase);
+        if (bl_name && panel_bl_close(&bl) < 0) fprintf(stderr, "[sat-demo] rétroéclairage : restauration non confirmée\n");
+        if (blfd >= 0) close(blfd);
+    }
+#endif
     if (it_n) fprintf(stderr, "[sat-demo] boucle UI : %llu itérations, travail moyen %.2f ms, max %.2f ms, >50 ms : %llu, retard de réveil max %.2f ms\n",
                       (unsigned long long)it_n, it_sum / 1000.0 / it_n, it_max / 1000.0, (unsigned long long)it_over50, late_max / 1000.0);
 #ifdef SAT_DEMO_NET

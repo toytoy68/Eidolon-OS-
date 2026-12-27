@@ -4,7 +4,10 @@
 # Usage : qualify_ui.sh SYSROOTS GPT_DIR     (GPT_DIR = experiments/gpt-satellite d'une extraction)
 # Pour ARMv5TE (arm926, sans VFP) et Tegra 2 (cortex-a9, VFPv3-D16, sans NEON) :
 #  - tests C de GPT (test_panel, test_sat_net) : code 0 et sortie identique à l'hôte ;
-#  - preview : 56 rendus (2 tailles × 7 pages × échantillon × appui/clavier), octets identiques à l'hôte ;
+#  - preview : 2 tailles × TOUTES les pages de l'énumération PanelPage × échantillon × appui,
+#    octets identiques à l'hôte (56 rendus avec 7 pages, 72 avec 9) ;
+#  - PR #12 et suivantes, si présents : test_prefs, test_power, test_kms (sorties identiques)
+#    et qualify_prefs.c (réveil/sauvegarde, UP neutre, altérations, rendus Écran et veille) ;
 #  - sizeof(PanelState), sizeof(SatClient) ; isa_gate sur chaque ELF.
 # Les fichiers de GPT ne sont ni copiés ni modifiés.
 set -eu
@@ -18,24 +21,41 @@ bld() { cc=$1; t=$2
   $cc $FL "$G/ui/panel.c" "$G/tests/test_panel.c" -o "$W/tp-$t"
   $cc $FL "$G/tests/test_sat_net.c" "$G/net/sat_net.c" "$G/ui/panel.c" -o "$W/tsn-$t"
   $cc -I"$G/ui" -I"$G/net" "$W/sz.c" -o "$W/sz-$t"; }
+NP=$(sed -n 's/^typedef enum {\(.*\)} PanelPage;/\1/p' "$G/ui/panel.h" | tr ',' '\n' | grep -c PANEL_)
+[ "$NP" -ge 7 ] || { echo "énumération PanelPage introuvable"; exit 1; }
+PAGES=$(seq 0 $((NP-1)))
+PREFS=""; [ -f "$G/prefs/panel_prefs.c" ] && PREFS=1
+KHDR() { mkdir -p "$W/k-$1"; for d in linux asm asm-generic drm; do cp -r "/usr/$2/include/$d" "$W/k-$1/"; done; }
+blde() { cc=$1; t=$2; inc=$3
+  PW="$G/power/panel_power.c $G/power/panel_backlight.c $G/power/panel_backlight_linux.c"
+  [ -f "$G/tests/test_power.c" ] && $cc $FL $inc "$G/tests/test_power.c" $PW "$G/ui/panel.c" -o "$W/tpw-$t"
+  [ -f "$G/tests/test_kms.c" ] && $cc $FL $inc "$G/tests/test_kms.c" "$G/drm/panel_kms.c" "$G/ui/panel.c" -o "$W/tk-$t"
+  if [ -n "$PREFS" ]; then
+    $cc $FL $inc "$G/tests/test_prefs.c" "$G/prefs/panel_prefs.c" "$G/prefs/panel_prefs_linux.c" $PW "$G/ui/panel.c" -o "$W/tpf-$t"
+    $cc $FL $inc -I"$G/ui" "$HERE/qualify_prefs.c" "$G/ui/panel.c" "$G/prefs/panel_prefs.c" "$G/prefs/panel_prefs_linux.c" "$G/power/panel_power.c" -o "$W/qpf-$t"
+  fi; return 0; }
 bld gcc host
+blde gcc host "-isystem /usr/include/drm"
 echo "hôte : $("$W/sz-host")"
 fail=0
 for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,neon=off:tegra2"; do
   n=${spec%%:*}; r=${spec#*:}; cpu=${r%:*}; prof=${r#*:}
   bld "$S/$n/bin/musl-cc" "$n"
+  tr=arm-linux-gnueabihf; [ $n = armv5te ] && tr=arm-linux-gnueabi
+  KHDR $n $tr; blde "$S/$n/bin/musl-cc" "$n" "-isystem $W/k-$n -isystem $W/k-$n/drm"
   for b in prev tp tsn; do
     if [ $n = armv5te ]; then $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/$b-$n" >"$W/g" 2>&1 || { cat "$W/g"; fail=1; }
     else $GATE --profile $prof "$W/$b-$n" >"$W/g" 2>&1 || { cat "$W/g"; fail=1; }; fi
   done
   echo "$n : $(qemu-arm -cpu "$cpu" "$W/sz-$n") ; isa_gate OK"
-  for t in tp tsn; do
+  for t in tp tsn tpw tk tpf qpf; do
+    [ -x "$W/$t-host" ] || continue
     set +e; "$W/$t-host" >"$W/$t-h" 2>&1; h=$?; qemu-arm -cpu "$cpu" "$W/$t-$n" >"$W/$t-a" 2>&1; a=$?; set -e
     if [ $h = 0 ] && [ $a = 0 ] && cmp -s "$W/$t-h" "$W/$t-a"; then echo "  $t : code 0, sortie identique à l'hôte ($(tail -1 "$W/$t-a"))"
     else echo "  $t : ÉCHEC (codes $h/$a)"; diff "$W/$t-h" "$W/$t-a" | head; fail=1; fi
   done
   k=0; d=0; rr=0
-  for sz in "800 480" "1280 800"; do for p in 0 1 2 3 4 5 6; do for sm in 0 1; do for pr in 0 1; do
+  for sz in "800 480" "1280 800"; do for p in $PAGES; do for sm in 0 1; do for pr in 0 1; do
     a="$sz $p 1 1 1440 350 68 0 1000 $pr 0 -1 $sm"; k=$((k+1))
     set +e; "$W/prev-host" $a >"$W/h.ppm" 2>/dev/null; rh=$?; qemu-arm -cpu "$cpu" "$W/prev-$n" $a >"$W/a.ppm" 2>/dev/null; ra=$?; set -e
     if [ $rh != 0 ] || [ $ra != 0 ] || ! cmp -s "$W/h.ppm" "$W/a.ppm"; then

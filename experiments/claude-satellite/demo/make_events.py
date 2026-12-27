@@ -9,7 +9,12 @@
   5. appui MAINTENU sur le bouton PTT (le doigt reste posé à la fin)
 Coordonnées logiques 800×480 du moteur GPT (commit daae6ed), converties en brut 0..4095.
 
-Usage : make_events.py --event-size 16|24 SORTIE
+Scénario « veille » (--scenario veille, politique d'écran de GPT, pièce Salon) :
+  10 min 40 s sans contact (atténuation à 2 min, extinction à 10 min ; 4 événements
+  vides = 20 ms rejoués), tape sur l'onglet « Parler » → RÉVEIL SEUL (page inchangée),
+  courte attente, nouvelle tape → page Parler.
+
+Usage : make_events.py --event-size 16|24 [--scenario base|veille] SORTIE
   16 octets : ARM 32 bits (musl time64 : __sec/__usec sur 32 bits) ; 24 : hôte 64 bits.
 """
 import argparse, struct
@@ -27,6 +32,7 @@ def raw(v, n):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--event-size", type=int, choices=(16, 24), required=True)
+    ap.add_argument("--scenario", choices=("base", "veille"), default="base")
     ap.add_argument("out")
     a = ap.parse_args()
     fmt = "<IIHHi" if a.event_size == 16 else "<QQHHi"
@@ -48,6 +54,14 @@ def main():
             ev(EV_SYN, SYN_REPORT, 0)
 
     tid = 10
+    if a.scenario == "veille":
+        idle(4 * (640000 // 20))                   # 640 s
+        down(400, 436, tid); idle(3); up(); idle(4 * 25); tid += 1   # réveil, puis 500 ms
+        down(400, 436, tid); idle(3); up(); idle(8)
+        with open(a.out, "wb") as f:
+            f.write(b"".join(evs))
+        print("%d événements, %d octets" % (len(evs), len(evs) * a.event_size))
+        return
     for x, y in [(699, 93), (304, 158), (699, 93), (400, 436)]:
         down(x, y, tid); idle(3); up(); idle(4); tid += 1
     down(400, 328, tid)       # PTT maintenu
