@@ -115,7 +115,8 @@ PanelRect panel_widget_rect(int w,int h,int i){
 PanelRect panel_ptt_rect(int w,int h){return physical(w,h,(PanelRect){280,303,240,51});}
 PanelRect panel_visual_rect(int w,int h){return physical(w,h,(PanelRect){483,174,281,149});}
 PanelRect panel_visual_back_rect(int w,int h){return physical(w,h,(PanelRect){625,75,155,40});}
-PanelRect panel_chat_rect(int w,int h){return physical(w,h,(PanelRect){462,compact(w)?14:19,130,compact(w)?42:32});}
+PanelRect panel_chat_rect(int w,int h){return physical(w,h,(PanelRect){374,compact(w)?14:19,94,compact(w)?42:32});}
+PanelRect panel_local_battery_rect(int w,int h){return physical(w,h,(PanelRect){662,19,118,32});}
 PanelRect panel_chat_send_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){660,keyboard?165:345,120,45});}
 PanelRect panel_chat_keyboard_rect(int w,int h,int keyboard){return physical(w,h,(PanelRect){550,keyboard?165:345,104,45});}
 PanelRect panel_chat_key_rect(int w,int h,int i){
@@ -252,13 +253,13 @@ static PetPose pet_pose(const PanelState*s,int w){
     if(!pet_enabled(s))return p;
     if(s->page==PANEL_CHAT){
         if(!s->chat_keyboard&&s->chat_phase==CHAT_BUSY)
-            p=(PetPose){390,compact(w)?8:14,(s->now_ms/400)%2?PUG_THINK:PUG_SIT,0};
+            p=(PetPose){300,compact(w)?8:14,(s->now_ms/400)%2?PUG_THINK:PUG_SIT,0};
         return p;
     }
     if(s->page!=PANEL_WELCOME&&s->page!=PANEL_HOME&&s->page!=PANEL_MEDIA&&s->page!=PANEL_STATUS)return p;
     int left=s->page==PANEL_WELCOME?20:205;
     int y=s->page==PANEL_WELCOME?(compact(w)?364:380):(compact(w)?8:14);
-    unsigned travel=s->page==PANEL_WELCOME?(compact(w)?116:120):(compact(w)?31:35); /* 6 logical pixels/200 ms */
+    unsigned travel=s->page==PANEL_WELCOME?(compact(w)?116:120):(compact(w)?17:21); /* 6 logical pixels/200 ms */
     uint64_t remaining=s->now_ms<s->pet_greet_until?s->pet_greet_until-s->now_ms:0;
     uint64_t paused=s->pet_pause_ms>=remaining?s->pet_pause_ms-remaining:0;
     uint64_t motion=s->now_ms>=paused?s->now_ms-paused:0;
@@ -384,8 +385,24 @@ int panel_room_snapshot(PanelState*s,int room,int temp,int humidity){
     if(!s->connected||room<0||room>=ROOM_COUNT||temp< -500||temp>800||humidity<0||humidity>100)return -1;
     s->room_has[room]=1;s->temp_tenths[room]=temp;s->humidity[room]=humidity;s->room_ms[room]=s->now_ms;return 0;
 }
+int panel_set_local_battery(PanelState*s,PanelLocalBattery sample){
+    if(!s)return -1;
+    if(sample.percent< -1||sample.percent>100||(unsigned)sample.charge>PANEL_CHARGE_NOT_CHARGING){
+        s->local_battery=(PanelLocalBattery){-1,PANEL_CHARGE_UNKNOWN};return -1;
+    }
+    if(sample.percent<0)sample.charge=PANEL_CHARGE_UNKNOWN;
+    s->local_battery=sample;s->local_battery_ms=s->now_ms;return 0;
+}
+PanelLocalBattery panel_local_battery(const PanelState*s){
+    if(!s||s->local_battery.percent<0||s->local_battery.percent>100||
+       (unsigned)s->local_battery.charge>PANEL_CHARGE_NOT_CHARGING||
+       s->now_ms<s->local_battery_ms||s->now_ms-s->local_battery_ms>=PANEL_BATTERY_MAX_AGE_MS)
+        return (PanelLocalBattery){-1,PANEL_CHARGE_UNKNOWN};
+    return s->local_battery;
+}
 void panel_init(PanelState*s,int voice){
     memset(s,0,sizeof *s);s->voice_capable=!!voice;s->page=PANEL_WELCOME;
+    s->local_battery=(PanelLocalBattery){-1,PANEL_CHARGE_UNKNOWN};
     s->pet_rooms=1u<<ROOM_SALON;
     s->screen[ROOM_SALON]=(PanelPowerPrefs){70,25,120000,600000};
     s->screen[ROOM_CUISINE]=(PanelPowerPrefs){75,30,120000,600000};
@@ -522,18 +539,40 @@ void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,
        ++s->ptt_generation;s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
 }
+static void local_battery_header(PanelSurface s,const PanelState*st){
+    PanelLocalBattery b=panel_local_battery(st);
+    uint16_t color=b.percent<0?DIM:b.charge==PANEL_CHARGE_CHARGING||b.charge==PANEL_CHARGE_FULL?TEAL:b.percent<=15?WARN:TEXT;
+    char pct[16];
+    if(b.percent<0)strcpy(pct,"--%");else snprintf(pct,sizeof pct,"%d%%",b.percent);
+    rounded(s,662,19,118,32,12,CARD);
+    /* Body outline + fill level. Dedicated status glyph, no fake charge. */
+    rounded(s,673,27,24,16,3,color);rounded(s,675,29,20,12,2,CARD);
+    box(s,697,32,3,6,color);
+    if(b.percent>0)box(s,676,30,(18*b.percent+99)/100,10,color);
+    ct(s,704,24,44,pct,&medium_font,color,CARD);
+    if(b.charge==PANEL_CHARGE_CHARGING){
+        line(s,759,25,753,35,3,TEAL);line(s,753,35,762,34,2,TEAL);line(s,762,34,755,45,3,TEAL);
+    }else if(b.charge==PANEL_CHARGE_FULL){
+        line(s,753,35,757,40,2,TEAL);line(s,757,40,766,29,2,TEAL);
+    }else if(b.charge==PANEL_CHARGE_NOT_CHARGING){
+        box(s,754,29,3,13,DIM);box(s,761,29,3,13,DIM);
+    }else if(b.charge==PANEL_CHARGE_UNKNOWN){
+        ct(s,750,25,24,"?",&small_font,DIM,CARD);
+    }
+}
 static void header(PanelSurface s,const PanelState*st){
     disc(s,35,34,16,DARK);ring(s,35,34,11,2,TEAL,DARK);disc(s,35,34,4,TEAL);
     disc(s,42,26,3,TEXT);
     text(s,58,14,"Eidolon",&title_font,TEXT,BG);
     text(s,60,44,"Satellite",&small_font,DIM,BG);
     uint16_t chat_bg=(st->page==PANEL_CHAT||st->page==PANEL_VISUAL)?DARK:CARD2;
-    rounded(s,462,compact(s.width)?14:19,130,compact(s.width)?42:32,12,chat_bg);
-    rounded(s,474,27,19,13,3,TEAL);box(s,478,31,11,2,chat_bg);box(s,478,35,7,2,chat_bg);
-    text(s,503,24,"Chat",&medium_font,TEAL,chat_bg);
-    rounded(s,604,19,176,32,16,CARD);
-    disc(s,619,35,4,st->connected?TEAL:WARN);
-    text(s,630,25,st->connected?"Relais de simulation":"Hors connexion",&small_font,st->connected?TEAL:WARN,CARD);
+    rounded(s,374,compact(s.width)?14:19,94,compact(s.width)?42:32,12,chat_bg);
+    rounded(s,384,27,19,13,3,TEAL);box(s,388,31,11,2,chat_bg);box(s,388,35,7,2,chat_bg);
+    text(s,412,24,"Chat",&medium_font,TEAL,chat_bg);
+    rounded(s,478,19,174,32,16,CARD);
+    disc(s,490,35,4,st->connected?TEAL:WARN);
+    text(s,501,25,st->connected?"Relais de simulation":"Hors connexion",&small_font,st->connected?TEAL:WARN,CARD);
+    local_battery_header(s,st);
 }
 static void navigation(PanelSurface s,const PanelState*st){
     const char*labels[]={"Accueil","Maison","Parler","Médias","État"};

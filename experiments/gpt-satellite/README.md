@@ -228,3 +228,40 @@ du A70S devra copier le RGB565 du moteur vers le framebuffer ARGB 32 bits
 Le calibrage MT type A et les mesures de fluidité restent à réaliser sur la
 tablette ; la qualification ARM avec le profil compat et sa garde TP relève
 du banc de Claude. Aucun flash nécessaire pour ce lot.
+
+## Batterie locale du terminal (30/12/2026)
+
+Le bandeau présente le pourcentage du terminal, indépendant du champ
+`battery_pct` (batterie maison) transmis par le Pi. À droite : batterie + 
+pourcentage, éclair seulement si le noyau rapporte Charging, coche pour Full,
+pause pour Not charging, point d'interrogation pour état inconnu. Niveau
+critique (≤15 %) orange hors charge ; une donnée absente s'affiche `--%`.
+Aucune commande de charge, d'arrêt, de veille ou de réseau n'est ajoutée.
+
+`panel_set_local_battery()` prend une valeur locale typée après le tick
+monotone ; `panel_local_battery()` expire la mesure après 90 s.
+`power/panel_battery_linux.c` lit uniquement les attributs sysfs
+`type`, `present` (facultatif si ENOENT), `capacity` et `status` du
+périphérique explicitement sélectionné. Sur A70S sous Android :
+`/sys/class/power_supply/battery`, capacity=71, status=Charging.
+Ce relevé réel est seulement un exemple ; jamais une valeur par défaut.
+
+Le lecteur Linux est optionnel, sans écriture ; il ne doit **pas** être appelé
+sur la boucle d'affichage/tactile : un pilote ancien peut bloquer sur read().
+Le raccordement sat-demo/sat-init appartient à la HAL (Claude). Proposition :
+rafraîchissement toutes les 30 s hors boucle graphique, refus des réponses
+périmées, publication UI sur le fil propriétaire, aucune lecture si aucun
+périphérique batterie vérifié. Au boot de test sans pilote batterie, l'état
+reste inconnu. L'API et l'état UI changent : reconstruire ensemble tous les
+consommateurs de panel.h, aucune modification du protocole EDL1 ou des
+préférences persistées.
+
+Le bouton Chat se trouve désormais en x logique 374..467. Le carlin garde
+son parcours complet sous les cartes sur l'accueil et une piste d'en-tête
+raccourcie (x max bord droit 367 en 800, 371 en 1280 avant mise à l'échelle).
+Les pages clavier/PTT/réglages ne gagnent aucun geste. 
+`make battery-test` : lecteur sysfs simulé, états invalides, indépendance
+de la maison et du réseau, expiration, rendu borné à l'indicateur sur
+neuf pages × deux résolutions × cinq états.
+[Aperçu Archos, 71 % en charge (fixture)](previews/a70s-batterie-800.png) ·
+[États du voyant](previews/batterie-etats-800.png).

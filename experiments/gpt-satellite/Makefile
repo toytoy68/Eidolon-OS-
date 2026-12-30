@@ -97,3 +97,11 @@ build/test-prefs-worker: tests/test_prefs_worker.c prefs/panel_prefs.c prefs/pan
 prefs-worker-test: build/test-prefs-worker
 	./build/test-prefs-worker
 test: prefs-worker-test
+
+# Local battery: real read-only sysfs adapter exercised against fake kernel.
+.PHONY: battery-test
+build/test-battery: tests/test_battery.c power/panel_battery.c power/panel_battery_linux.c power/panel_battery.h ui/panel.c ui/panel.h ui/font_data.h ui/font_codepoints.h ui/glyph_lookup.h ui/pug_sprite.h | build
+	$(CC) $(CFLAGS) tests/test_battery.c power/panel_battery.c power/panel_battery_linux.c ui/panel.c -Wl,--wrap=open,--wrap=openat,--wrap=read,--wrap=close,--wrap=fstat,--wrap=fstatfs -o $@
+battery-test: build/test-battery
+	./build/test-battery
+test: battery-test
