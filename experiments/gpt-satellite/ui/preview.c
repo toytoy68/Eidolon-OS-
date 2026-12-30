@@ -9,15 +9,16 @@ static int number(const char*s,int lo,int hi,int*out){
     char *tail;errno=0;long n=strtol(s,&tail,10);if(errno||!*s||*tail||n<lo||n>hi)return -1;*out=(int)n;return 0;
 }
 int main(int argc,char**argv){
-    if(argc<11||argc>17){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT [ROOM [MASK [SAMPLE [PET [PREFS_STATUS]]]]]]\n",argv[0]);return 2;}
+    if(argc<11||argc>19){fprintf(stderr,"usage: %s WIDTH HEIGHT PAGE CONNECTED HAS_SNAPSHOT SOLAR HOUSE BATTERY ALERTS AGE_MS [PTT [ROOM [MASK [SAMPLE [PET [PREFS_STATUS [LOCAL_BATTERY [CHARGE_STATE]]]]]]]]\n",argv[0]);return 2;}
     int w,h,p,online,has,solar,house,batt,alerts,age;
     if(number(argv[1],800,1280,&w)||number(argv[2],480,800,&h)||number(argv[3],0,PANEL_SCREEN_SETTINGS,&p)||
        number(argv[4],0,1,&online)||number(argv[5],0,1,&has)||number(argv[6],0,99999,&solar)||
        number(argv[7],0,99999,&house)||number(argv[8],0,100,&batt)||number(argv[9],0,99,&alerts)||
        number(argv[10],0,86400000,&age)||!((w==800&&h==480)||(w==1280&&h==800)))return 2;
-    int press=0,room=0,mask=-1,sample=0,pet=-1,status=PREFS_RAM;
+    int press=0,room=0,mask=-1,sample=0,pet=-1,status=PREFS_RAM,local_pct=-1,charge=PANEL_CHARGE_UNKNOWN;
     if((argc>=12&&number(argv[11],0,1,&press))||(argc>=13&&number(argv[12],0,ROOM_COUNT-1,&room))||
-       (argc>=14&&number(argv[13],-1,255,&mask))||(argc>=15&&number(argv[14],0,1,&sample))||(argc>=16&&number(argv[15],0,1,&pet))||(argc>=17&&number(argv[16],0,PREFS_STATUS_COUNT-1,&status)))return 2;
+       (argc>=14&&number(argv[13],-1,255,&mask))||(argc>=15&&number(argv[14],0,1,&sample))||(argc>=16&&number(argv[15],0,1,&pet))||(argc>=17&&number(argv[16],0,PREFS_STATUS_COUNT-1,&status))||
+       (argc>=18&&number(argv[17],-1,100,&local_pct))||(argc>=19&&number(argv[18],0,PANEL_CHARGE_NOT_CHARGING,&charge)))return 2;
     PanelState st;panel_init(&st,1);panel_connect(&st,1);
     if(has&&panel_snapshot(&st,solar,house,batt,alerts))return 2;
     if(panel_set_room(&st,room)||(mask>=0&&panel_set_widgets(&st,room,(unsigned)mask)))return 2;
@@ -29,6 +30,7 @@ int main(int argc,char**argv){
            panel_room_snapshot(&st,room,temps[room],humidities[room]))return 2;
     }
     panel_tick(&st,(uint64_t)age);panel_connect(&st,online);st.page=(PanelPage)p;
+    if(panel_set_local_battery(&st,(PanelLocalBattery){local_pct,(PanelChargeState)charge}))return 2;
     if(!sample){
         time_t now=time(NULL);struct tm *tm=localtime(&now);
         if(tm)panel_set_clock(&st,(PanelClock){tm->tm_year+1900,tm->tm_mon+1,tm->tm_mday,tm->tm_hour,tm->tm_min,tm->tm_sec});

@@ -33,6 +33,12 @@ typedef enum { W_SOLAR, W_HOUSE, W_BATTERY, W_ALERTS, W_TEMP, W_HUMIDITY, W_MEDI
 #define PANEL_IMG_RLE 2u
 typedef enum { CHAT_IDLE, CHAT_BUSY, CHAT_DONE, CHAT_FAILED, CHAT_STOPPED } PanelChatPhase;
 typedef struct { int year,month,day,hour,minute,second; } PanelClock;
+/* Terminal battery: local hardware only, not the house snapshot or preferences.
+ * -1 is unavailable, including stale samples. */
+typedef enum { PANEL_CHARGE_UNKNOWN, PANEL_CHARGE_DISCHARGING, PANEL_CHARGE_CHARGING,
+               PANEL_CHARGE_FULL, PANEL_CHARGE_NOT_CHARGING } PanelChargeState;
+typedef struct { int percent; PanelChargeState charge; } PanelLocalBattery;
+#define PANEL_BATTERY_MAX_AGE_MS 90000u
 typedef struct {
     uint16_t *pixels;
     int width, height, stride; /* pixels, not bytes */
@@ -41,6 +47,8 @@ typedef struct {
     PanelPage page;
     int connected, has_snapshot, voice_capable, pressing;
     int solar_w, house_w, battery_pct, alerts;
+    PanelLocalBattery local_battery;
+    uint64_t local_battery_ms;
     uint64_t snapshot_ms, now_ms, press_deadline_ms;
     uint64_t ptt_generation; /* advances ONLY on fresh accepted local PTT DOWN */
     PanelRoom room;
@@ -122,6 +130,11 @@ int panel_room_snapshot(PanelState *s,int room,int temp_tenths,int humidity);
 PanelRect panel_edit_rect(int w,int h);
 PanelRect panel_room_rect(int w,int h,int room);
 PanelRect panel_widget_rect(int w,int h,int widget);
+/* Adapter publishes a locally acquired sample after the current monotonic
+ * tick. Invalid or unavailable data clear the indicator, never reuse house %. */
+int panel_set_local_battery(PanelState *s,PanelLocalBattery sample);
+PanelLocalBattery panel_local_battery(const PanelState *s);
+PanelRect panel_local_battery_rect(int w,int h);
 void panel_init(PanelState *s, int voice_capable);
 void panel_connect(PanelState *s, int connected);
 int panel_snapshot(PanelState *s, int solar_w, int house_w, int battery_pct, int alerts);
