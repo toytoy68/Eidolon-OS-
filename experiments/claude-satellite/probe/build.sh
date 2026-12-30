@@ -45,6 +45,20 @@ for t in CRASH TP0; do
     || { echo "ÉCHEC test $t (rc=$rc)"; cat "$OUT/test-$t.err"; exit 1; }
   echo "OK   sonde 0.4, test $t : code 139, $(grep PLANTAGE "$OUT/test-$t.err" | sed 's/ cpsr=.*etape=/ … étape=/')"
 done
+# profil armv7-d16-compat (noyaux 2.6.2x sans TPIDRURO entretenu, Archos A70S)
+if [ -x "$S/armv7-d16-compat/bin/musl-cc" ]; then
+  CC7C="$S/armv7-d16-compat/bin/musl-cc -O2 -Wall -Wextra -Wno-unused-parameter -isystem $OUT/uapi-armv7-d16"
+  $CC7C -o "$OUT/sat-probe-armv7-d16-compat" "$HERE/sat-probe.c"
+  $CC7C -Wl,-e,_banc_start -o "$OUT/sat-probe-test-compat-notls" "$HERE/sat-probe.c" "$HERE/../toolchain/banc_no_hwcap_tls.S"
+  $GATE --profile tegra2 "$OUT/sat-probe-armv7-d16-compat"
+  for b in sat-probe-armv7-d16-compat sat-probe-test-compat-notls; do
+    set +e; qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off "$OUT/$b" >"$OUT/$b.out" 2>"$OUT/$b.err"; rc=$?; set -e
+    [ $rc -eq 0 ] && grep -q "^etape=fin$" "$OUT/$b.err" && ! grep -q PLANTAGE "$OUT/$b.err" \
+      && python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$OUT/$b.out" || { echo "ÉCHEC $b (rc=$rc)"; cat "$OUT/$b.err"; exit 1; }
+  done
+  grep -q '"tls": 0' "$OUT/sat-probe-test-compat-notls.out" || { echo "ÉCHEC : banc sans HWCAP_TLS inopérant"; exit 1; }
+  echo "OK   sonde 0.4 compat : JSON complet sous QEMU, avec et sans HWCAP_TLS (voie kuser), étape fin, sans NEON"
+fi
 $GATE --profile tegra2  "$OUT/sat-probe-armv7-d16"
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 [ -n "$H5" ] || { echo "MANIFEST.txt du build validé introuvable ou incomplet" >&2; exit 1; }

@@ -5,6 +5,9 @@
 # signature OpenPGP amont), deux sysroots :
 #   armv5te       : ARM926EJ-S (RK2808/RK2818), soft-float EABI, sans VFP
 #   armv7-d16     : Cortex-A9 Tegra 2 / Cortex-A8 OMAP3, hard-float VFPv3-D16, sans NEON
+#   armv7-d16-compat : même ISA, + correctif 0001 (pointeur de thread choisi à
+#                   l'exécution : TPIDRURO s'il est entretenu, sinon kuser get_tls),
+#                   pour les noyaux 2.6.2x sans HWCAP_TLS (Archos A70S, 30/12/2026)
 # et un compilateur enveloppe `bin/musl-cc` par sysroot.
 #
 # Compilateurs : GCC croisés Ubuntu (gcc-arm-linux-gnueabi, gcc-arm-linux-gnueabihf),
@@ -31,7 +34,7 @@ case "$OUT" in /*) ;; *) echo "OUTDIR doit être un chemin absolu" >&2; exit 2 ;
 if [ -e "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then
   echo "OUTDIR doit être neuf ou vide : $OUT" >&2; exit 2
 fi
-for t in sha256sum gpg gpgv make tar arm-linux-gnueabi-gcc arm-linux-gnueabihf-gcc; do
+for t in sha256sum gpg gpgv make tar patch arm-linux-gnueabi-gcc arm-linux-gnueabihf-gcc; do
   command -v $t >/dev/null || { echo "outil manquant : $t" >&2; exit 2; }
 done
 
@@ -45,10 +48,12 @@ gpg --homedir "$G" --export "$MUSL_KEY_FPR" >"$G/k.gpg"
 gpgv --keyring "$G/k.gpg" "$ASC" "$TARBALL" 2>/dev/null || { echo "ÉCHEC : signature musl" >&2; exit 1; }
 echo "musl $MUSL_VERSION : empreinte et signature amont vérifiées (clé $MUSL_KEY_FPR)"
 
-build_one() { # build_one NOM CC TARGET CFLAGS DEST
-  name=$1; cc=$2; target=$3; cflags=$4; dest=$5
+HERE=$(cd "$(dirname "$0")" && pwd)
+build_one() { # build_one NOM CC TARGET CFLAGS DEST [CORRECTIF]
+  name=$1; cc=$2; target=$3; cflags=$4; dest=$5; pf=${6:-}
   b="$G/build-$name"; rm -rf "$b"; mkdir -p "$b"
   tar -xzf "$TARBALL" -C "$b" --strip-components=1
+  if [ -n "$pf" ]; then patch -s -p1 -d "$b" <"$pf" || { echo "ÉCHEC : correctif $pf" >&2; exit 1; }; fi
   ( cd "$b"
     CC="$cc" CROSS_COMPILE="${cc%gcc}" CFLAGS="$cflags -O2 -ffile-prefix-map=$b=/musl" \
       ./configure --target="$target" --prefix=/ --disable-shared >"$b.log" 2>&1
@@ -75,6 +80,8 @@ V5_FLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -marm"
 V7_FLAGS="-march=armv7-a -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard -marm"
 H5=$(build_one armv5te   arm-linux-gnueabi-gcc   arm-linux-musleabi   "$V5_FLAGS" "$OUT/armv5te")
 H7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$OUT/armv7-d16")
+P7C="$HERE/0001-eidolon-armv7-tp-runtime.patch"
+H7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$OUT/armv7-d16-compat" "$P7C")
 {
   echo "musl=$MUSL_VERSION sha256=$MUSL_SHA256 key=$MUSL_KEY_FPR"
   echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
@@ -88,11 +95,13 @@ H7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS
     libgcc-13-dev-armhf-cross 2>/dev/null || echo "(dpkg-query indisponible)"
   echo "armv5te   libc.a sha256=$H5 flags=$V5_FLAGS"
   echo "armv7-d16 libc.a sha256=$H7 flags=$V7_FLAGS"
+  echo "armv7-d16-compat libc.a sha256=$H7C flags=$V7_FLAGS correctif=$(sha256sum "$P7C" | cut -d' ' -f1)"
 } | tee "$OUT/MANIFEST.txt"
 
 if [ $CHECK_REPRO = 1 ]; then
   R5=$(build_one armv5te   arm-linux-gnueabi-gcc   arm-linux-musleabi   "$V5_FLAGS" "$G/repro5")
   R7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$G/repro7")
-  [ "$R5" = "$H5" ] && [ "$R7" = "$H7" ] && echo "REPRODUCTIBLE : libc.a identiques sur deux constructions" \
+  R7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$G/repro7c" "$P7C")
+  [ "$R5" = "$H5" ] && [ "$R7" = "$H7" ] && [ "$R7C" = "$H7C" ] && echo "REPRODUCTIBLE : libc.a identiques sur deux constructions" \
     || { echo "ÉCHEC : constructions non reproductibles ($R5/$H5, $R7/$H7)" >&2; exit 1; }
 fi
