@@ -27,6 +27,24 @@ set +e; qemu-arm -cpu arm926,vfp=off "$OUT/preflight-test-segv" >"$OUT/preflight
 if [ $rc -eq 139 ] && [ "$(tail -1 "$OUT/preflight-segv.log")" = "kuser_read=debut" ]; then
   echo "OK   pré-vol : page absente → SIGSEGV, dernière ligne kuser_read=debut"
 else echo "ÉCHEC pré-vol négatif (rc=$rc)"; exit 1; fi
+# pré-vol ARMv7 hard-float sans libc (Archos A70S, 30/12/2026) : registre TLS, kuser, ENOSYS, VFP
+PF7="-Os -static -nostdlib -ffreestanding -fno-stack-protector -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=hard -marm -Wall -Wextra -Werror -Wl,--build-id=none"
+arm-linux-gnueabihf-gcc $PF7 -o "$OUT/preflight7-armv7-d16" "$HERE/preflight7.c" -lgcc
+$GATE --profile tegra2 "$OUT/preflight7-armv7-d16"
+set +e; qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off "$OUT/preflight7-armv7-d16" >"$OUT/preflight7-qemu.log"; rc=$?; set -e
+[ $rc -eq 0 ] && grep -q "^tpidruro_egal_set_tls=1$" "$OUT/preflight7-qemu.log" && grep -q "^vfp_test_ok=1$" "$OUT/preflight7-qemu.log" \
+  && grep -q "^verdict=musl_armv7_lancable$" "$OUT/preflight7-qemu.log" || { echo "ÉCHEC pré-vol ARMv7 (rc=$rc)"; cat "$OUT/preflight7-qemu.log"; exit 1; }
+echo "OK   pré-vol ARMv7 sous QEMU : registre TLS entretenu, kuser lisible, VFP ok"
+# sonde 0.4 : plantage localisé (gestionnaire brut) — faute forcée, puis registre TLS à 0
+C7="$S/armv7-d16/bin/musl-cc -O2 -Wall -Wextra -Wno-unused-parameter -isystem $OUT/uapi-armv7-d16"
+for t in CRASH TP0; do
+  $C7 -DPROBE_TEST_$t -o "$OUT/sat-probe-test-$t" "$HERE/sat-probe.c"
+  set +e; qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off "$OUT/sat-probe-test-$t" >"$OUT/test-$t.out" 2>"$OUT/test-$t.err"; rc=$?; set -e
+  want=test_crash; [ $t = TP0 ] && want=probe_syscalls
+  [ $rc -eq 139 ] && grep -q "^PLANTAGE signal=SIGSEGV .* pc=0x[0-9a-f]* .* etape=$want$" "$OUT/test-$t.err" \
+    || { echo "ÉCHEC test $t (rc=$rc)"; cat "$OUT/test-$t.err"; exit 1; }
+  echo "OK   sonde 0.4, test $t : code 139, $(grep PLANTAGE "$OUT/test-$t.err" | sed 's/ cpsr=.*etape=/ … étape=/')"
+done
 $GATE --profile tegra2  "$OUT/sat-probe-armv7-d16"
 H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i); print $i}}' "$S/MANIFEST.txt")
 [ -n "$H5" ] || { echo "MANIFEST.txt du build validé introuvable ou incomplet" >&2; exit 1; }

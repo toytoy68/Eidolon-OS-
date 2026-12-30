@@ -41,7 +41,42 @@
 #include <sound/asound.h>
 #include <drm/drm.h>
 
-#define PROBE_VERSION "0.3"
+#define PROBE_VERSION "0.4"
+
+/* v0.4 (Archos A70S, noyau 2.6.29 : SIGSEGV après « {\n ») : stdout sans tampon,
+ * étape courante écrite sur stderr par write() brut AVANT chaque étape, et
+ * gestionnaire de plantage (SIGSEGV/SIGBUS/SIGILL/SIGFPE) qui écrit signal,
+ * adresse fautive, PC, LR, SP et étape, puis termine (128+signal). Il n'utilise
+ * que write/_exit : il marche même si le pointeur de thread de musl est faux.
+ * L'adresse du PC se relit avec addr2line sur le binaire reproductible. */
+#include <ucontext.h>
+static const char *stage = "demarrage";
+static void raw_err(const char *s) { size_t n = 0; while (s[n]) n++; (void)!write(2, s, n); }
+static void raw_hex(unsigned long v) {
+    char b[11] = "0x"; for (int i = 0; i < 8; i++) b[2 + i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15];
+    b[10] = 0; raw_err(b);
+}
+static void set_stage(const char *s) { stage = s; raw_err("etape="); raw_err(s); raw_err("\n"); }
+static void on_crash(int sig, siginfo_t *si, void *ctx) {
+    ucontext_t *uc = ctx;
+    raw_err("PLANTAGE signal="); raw_err(sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS" : sig == SIGILL ? "SIGILL" : "SIGFPE");
+    raw_err(" code="); raw_hex((unsigned long)si->si_code);
+    raw_err(" adresse="); raw_hex((unsigned long)si->si_addr);
+#if defined(__arm__)
+    raw_err(" pc="); raw_hex(uc->uc_mcontext.arm_pc); raw_err(" lr="); raw_hex(uc->uc_mcontext.arm_lr);
+    raw_err(" sp="); raw_hex(uc->uc_mcontext.arm_sp); raw_err(" cpsr="); raw_hex(uc->uc_mcontext.arm_cpsr);
+#else
+    (void)uc;
+#endif
+    raw_err(" etape="); raw_err(stage); raw_err("\n");
+    _exit(128 + sig);
+}
+static void install_crash(void) {
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_crash; sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL);
+}
 
 /* ---------- sortie JSON minimale ---------- */
 static int first = 1;
@@ -436,10 +471,21 @@ int main(void) {
     /* délai maximal : un pilote qui bloquerait un ioctl ne doit pas figer la sonde
      * (SIGALRM par défaut termine le processus : résultat « délai » côté appelant) */
     alarm(30);
+    setvbuf(stdout, NULL, _IONBF, 0);   /* v0.4 : chaque octet sort avant l'étape suivante */
+    install_crash();
+#ifdef PROBE_TEST_TP0
+    /* banc seulement : registre TLS remis à 0 comme sur un noyau qui ne l'entretient pas */
+    syscall(0xf0005, 0);
+#endif
+#ifdef PROBE_TEST_CRASH
+    set_stage("test_crash"); *(volatile int *)8 = 0;
+#endif
+    set_stage("uname");
     struct utsname u; uname(&u);
     printf("{");
     jstr("sonde", "sat-probe " PROBE_VERSION);
     jstr("uname_release", u.release); jstr("uname_version", u.version); jstr("machine", u.machine);
+    set_stage("auxv");
     jnum("AT_HWCAP", (long long)getauxval(AT_HWCAP));
 #ifdef AT_HWCAP2
     jnum("AT_HWCAP2", (long long)getauxval(AT_HWCAP2));
@@ -451,8 +497,9 @@ int main(void) {
       printf("{\"vfp\": %d, \"neon\": %d, \"vfpv3\": %d, \"vfpv3d16\": %d, \"tls\": %d, \"vfpd32\": %d}",
              !!(h & (1 << 6)), !!(h & (1 << 12)), !!(h & (1 << 13)), !!(h & (1 << 14)),
              !!(h & (1 << 15)), !!(h & (1 << 19))); }
-    probe_kuser();
-    probe_syscalls();
+    set_stage("probe_kuser"); probe_kuser();
+    set_stage("probe_syscalls"); probe_syscalls();
+    set_stage("proc_sys");
     read_text("proc_version", "/proc/version", 512);
     redact_next = 1; read_text("proc_cpuinfo", "/proc/cpuinfo", 3000);
     read_text("cpu_possible", "/sys/devices/system/cpu/possible", 32);
@@ -464,14 +511,15 @@ int main(void) {
     read_text("proc_meminfo_debut", "/proc/meminfo", 400);
     read_text("entropy_avail", "/proc/sys/kernel/random/entropy_avail", 32);
     jstr("dev_hwrng", exists("/dev/hwrng"));
-    probe_fb();
-    probe_input();
-    probe_alsa();
-    probe_drm();
-    probe_storage();
-    probe_net();
+    set_stage("probe_fb"); probe_fb();
+    set_stage("probe_input"); probe_input();
+    set_stage("probe_alsa"); probe_alsa();
+    set_stage("probe_drm"); probe_drm();
+    set_stage("probe_storage"); probe_storage();
+    set_stage("probe_net"); probe_net();
     jnum("ouvertures_refusees", n_open_err);
     jstr("note", "syscall « présent » = n'a pas renvoyé ENOSYS ; utilisable = à vérifier par le client");
     printf("\n}\n");
+    set_stage("fin");
     return 0;
 }
