@@ -9,7 +9,7 @@
 # Usage : test_supervision.sh PROFIL OUTDIR_DE_BUILD   (après build.sh)
 set -eu
 P=$1; O=$2; HERE=$(cd "$(dirname "$0")" && pwd)
-case $P in armv7-d16) CPU="cortex-a9,vfp-d32=off,neon=off";; armv5te) CPU="arm926,vfp=off";; *) exit 2;; esac
+case $P in armv7-d16|armv7-d16-compat) CPU="cortex-a9,vfp-d32=off,neon=off";; armv5te) CPU="arm926,vfp=off";; *) exit 2;; esac
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 python3 "$HERE/../demo/make_events.py" --event-size 16 "$W/ev.bin"
 INIT="qemu-arm -cpu $CPU $O/sat-init-lab-$P"; DEMO="/usr/bin/qemu-arm -cpu $CPU $O/sat-demo-lab-$P"   # variantes de banc

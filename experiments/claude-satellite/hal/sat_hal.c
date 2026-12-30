@@ -132,7 +132,7 @@ static void clear_raw(SatInput *in) {
     in->raw_x = in->raw_y = in->have_x = in->have_y = 0;
     in->btn_touch = in->pressure = in->have_pressure = 0;
     in->cur_slot = in->slot0_active = in->other_slots = in->slot_overflow = 0;   /* mt_b_seen conservé */
-    in->mt_a_count = in->mt_a_frame = in->mt_a_seen = 0;
+    in->mt_a_count = in->mt_a_frame = in->mt_a_seen = in->mt_a_zero = 0;
     in->saw_release = 0;
 }
 
@@ -236,7 +236,13 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
     }
     if (type == EV_SYN_) {
         if (code == SYN_REPORT_) return frame_end(in, now, out);
-        if (code == SYN_MT_REPORT_) { in->mt_a_seen = 1; if (in->mt_a_count) in->mt_a_frame++; in->mt_a_count = 0; return 0; }
+        if (code == SYN_MT_REPORT_) {
+            /* SYN_MT_REPORT n'existe qu'en MT A : un ABS_MT_TRACKING_ID vu plus tôt dans la
+             * trame (pilotes « Win7 » comme celui de l'A70S) ne fait pas un MT B */
+            in->mt_a_seen = 1; in->mt_b_seen = 0; in->slot0_active = 0;
+            if (in->mt_a_count && !in->mt_a_zero) in->mt_a_frame++;
+            in->mt_a_count = 0; in->mt_a_zero = 0; return 0;
+        }
         if (code == SYN_DROPPED_) {        /* même au repos : annuler, bloquer, exiger une preuve */
             int active = in->down || !in->need_up;   /* le moteur n'attend pas déjà un UP */
             clear_raw(in);
@@ -276,7 +282,10 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
     case ABS_MT_POSITION_Y_:
         if (in->cur_slot == 0 && in->mt_a_frame == 0) { in->raw_y = value; in->have_y = 1; }
         break;
-    case ABS_MT_TOUCH_MAJOR_: if (in->mt_a_seen) in->mt_a_count = value > 0; break;
+    case ABS_MT_TOUCH_MAJOR_:
+        if (value <= 0) in->mt_a_zero = 1;            /* contact signalé levé, même si sa position suit */
+        else if (in->mt_a_seen) in->mt_a_count = 1;
+        break;
     default: break;
     }
     return 0;

@@ -82,6 +82,23 @@ if [ -n "$PW" ]; then   # même scénario sous la politique d'écran (sans rétr
   echo "OK   présentation durablement en échec : arrêt code 5 après 2 s, nettoyage, aucun PTT"
   echo "OK   politique d'écran : même scénario, même image, luminosité du profil de la pièce (70 % Salon puis 75 % Cuisine choisie par le scénario), aucun appui avalé ; hôte = ARMv5TE = ARMv7"
 fi
+# profil armv7-d16-compat (Archos A70S, 2.6.29 : TPIDRURO non entretenu) : même scénario
+# sur la géométrie A70S (800×480, 32 bits ARGB, sans rotation), voie kuser exercée par
+# l'entrée de banc sans HWCAP_TLS ; image identique à l'hôte ; garde tp_gate
+if [ -x "$S/armv7-d16-compat/bin/musl-cc" ]; then
+  C="$S/armv7-d16-compat/bin/musl-cc"; BN="$HERE/../toolchain/banc_no_hwcap_tls.S"
+  $C $CF -DSAT_LAB -isystem "$OUT/uapi-armv7-d16" $SRC -o "$OUT/sat-demo-armv7-d16-compat"
+  $C $CF -DSAT_LAB -isystem "$OUT/uapi-armv7-d16" -Wl,-e,_banc_start $SRC "$BN" -o "$OUT/sat-demo-compat-notls"
+  sh "$HERE/../toolchain/tp_gate.sh" "$OUT/sat-demo-armv7-d16-compat" "$OUT/sat-demo-compat-notls"
+  $GATE --profile tegra2 "$OUT/sat-demo-armv7-d16-compat"
+  "$OUT/sat-demo-host" --sim-fb 800x480:32:0 --events "$OUT/ev24.bin" --out "$OUT/host-a70s.ppm" --demo-data --clock "2026-12-20 20:42:17" 2>"$OUT/host-a70s.log"
+  for b in sat-demo-armv7-d16-compat sat-demo-compat-notls; do
+    qemu-arm -cpu cortex-a8,vfp-d32=off,neon=off "$OUT/$b" --sim-fb 800x480:32:0 --events "$OUT/ev16.bin" \
+      --out "$OUT/$b.ppm" --demo-data --clock "2026-12-20 20:42:17" 2>"$OUT/$b.log"
+    grep -q "page finale 1" "$OUT/$b.log" && cmp -s "$OUT/host-a70s.ppm" "$OUT/$b.ppm" || { echo "ÉCHEC compat $b"; cat "$OUT/$b.log"; exit 1; }
+  done
+  echo "OK   profil compat (A70S 800×480 32 bits) : scénario tactile → page Parler, image identique à l'hôte, avec et sans HWCAP_TLS ; tp_gate et isa_gate OK"
+fi
 # sauvegarde des préférences par sat-prefsd (PR #12+) : binaire de BANC hôte seulement,
 # les binaires ARM embarqués ne contiennent ni le client ni le travailleur
 PR="$UI/../prefs"; PD="$HERE/../prefsd"

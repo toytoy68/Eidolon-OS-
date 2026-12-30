@@ -175,6 +175,49 @@ static void test_mt_a(void) {
     CHECK(ngot == 3 && got[0].type == SAT_EV_DOWN && got[0].x == 0 && got[0].y == 479 && got[1].type == SAT_EV_CANCEL &&
           got[2].type == SAT_EV_UP, "MT A : premier contact retenu, second contact = CANCEL, puis UP au relâchement");
 }
+/* Archos A70S (sonde 0.4, 30/12/2026) : « UNITEC USB Touch (Win7) », MT A AVEC
+ * ABS_MT_TRACKING_ID (0..1) et ABS_MT_TOUCH_MAJOR (0..1), axes 0..13311 × 0..7679,
+ * BTN_TOUCH + ABS_X/Y d'émulation, EVIOCGPROP absent. Ordre des événements supposé
+ * (à confirmer par une capture réelle) : deux variantes de relâchement. */
+static void test_a70s_win7(void) {
+    for (int variant = 0; variant < 3; variant++) {
+        SatInput in; SatCalib c = calib(); c.max_x = 13311; c.max_y = 7679; sat_input_init(&in, &c); ngot = 0;
+        Ev e[64]; int n = 0;
+#define P(t, cc, v) (e[n++] = (Ev){t, cc, v})
+        for (int f = 0; f < 3; f++) {                        /* appui puis glissement */
+            P(EV_ABS, ABS_MT_TRACKING_ID, 0); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 1);
+            P(EV_ABS, ABS_MT_POSITION_X, 6655 + f * 1000); P(EV_ABS, ABS_MT_POSITION_Y, 3839); P(EV_SYN, SYN_MT_REPORT, 0);
+            P(EV_KEY, BTN_TOUCH, 1); P(EV_ABS, ABS_X, 6655 + f * 1000); P(EV_ABS, ABS_Y, 3839); P(EV_SYN, SYN_REPORT, 0);
+        }
+        if (variant == 0) { P(EV_SYN, SYN_MT_REPORT, 0); P(EV_KEY, BTN_TOUCH, 0); P(EV_SYN, SYN_REPORT, 0); }            /* trame vide */
+        else if (variant == 1) {                                                                       /* contact « levé » explicite */
+            P(EV_ABS, ABS_MT_TRACKING_ID, 0); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 0);
+            P(EV_ABS, ABS_MT_POSITION_X, 8655); P(EV_ABS, ABS_MT_POSITION_Y, 3839); P(EV_SYN, SYN_MT_REPORT, 0);
+            P(EV_KEY, BTN_TOUCH, 0); P(EV_SYN, SYN_REPORT, 0);
+        } else { P(EV_KEY, BTN_TOUCH, 0); P(EV_SYN, SYN_REPORT, 0); }                                                     /* BTN_TOUCH seul */
+        /* puis deux doigts : CANCEL attendu */
+        P(EV_ABS, ABS_MT_TRACKING_ID, 0); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 1); P(EV_ABS, ABS_MT_POSITION_X, 100); P(EV_ABS, ABS_MT_POSITION_Y, 100); P(EV_SYN, SYN_MT_REPORT, 0);
+        P(EV_KEY, BTN_TOUCH, 1); P(EV_SYN, SYN_REPORT, 0);
+        P(EV_ABS, ABS_MT_TRACKING_ID, 0); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 1); P(EV_ABS, ABS_MT_POSITION_X, 100); P(EV_ABS, ABS_MT_POSITION_Y, 100); P(EV_SYN, SYN_MT_REPORT, 0);
+        P(EV_ABS, ABS_MT_TRACKING_ID, 1); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 1); P(EV_ABS, ABS_MT_POSITION_X, 9000); P(EV_ABS, ABS_MT_POSITION_Y, 5000); P(EV_SYN, SYN_MT_REPORT, 0);
+        P(EV_SYN, SYN_REPORT, 0);
+        P(EV_SYN, SYN_MT_REPORT, 0); P(EV_KEY, BTN_TOUCH, 0); P(EV_SYN, SYN_REPORT, 0);
+        /* nouvel appui simple après « tous levés » */
+        P(EV_ABS, ABS_MT_TRACKING_ID, 0); P(EV_ABS, ABS_MT_TOUCH_MAJOR, 1); P(EV_ABS, ABS_MT_POSITION_X, 13311); P(EV_ABS, ABS_MT_POSITION_Y, 7679); P(EV_SYN, SYN_MT_REPORT, 0);
+        P(EV_KEY, BTN_TOUCH, 1); P(EV_SYN, SYN_REPORT, 0);
+#undef P
+        run(&in, e, n);
+        char msg[160];
+        snprintf(msg, sizeof msg, "A70S Win7 MT A (relâchement %s) : DOWN centre, 2 MOVE, UP ; 2 doigts : DOWN, CANCEL, UP ; DOWN coin bas droit",
+                 variant == 0 ? "trame vide" : variant == 1 ? "TOUCH_MAJOR 0" : "BTN_TOUCH seul");
+        int ok = ngot == 8 && got[0].type == SAT_EV_DOWN && got[0].x >= 398 && got[0].x <= 401 && got[0].y >= 238 && got[0].y <= 241
+              && got[1].type == SAT_EV_MOVE && got[2].type == SAT_EV_MOVE && got[3].type == SAT_EV_UP
+              && got[4].type == SAT_EV_DOWN && got[5].type == SAT_EV_CANCEL && got[6].type == SAT_EV_UP
+              && got[7].type == SAT_EV_DOWN && got[7].x == 799 && got[7].y == 479;
+        if (!ok) { for (int i = 0; i < ngot; i++) fprintf(stderr, "  ev%d type=%d x=%d y=%d\n", i, got[i].type, got[i].x, got[i].y); }
+        CHECK(ok, msg);
+    }
+}
 static void test_calibration(void) {
     SatInput in; SatCalib c = {100, 900, 50, 950, 1, 1, 0, 800, 480, 0, 0}; sat_input_init(&in, &c); ngot = 0;
     Ev e[] = { {EV_ABS, ABS_X, 100}, {EV_ABS, ABS_Y, 950}, {EV_KEY, BTN_TOUCH, 1}, {S}, {EV_ABS, ABS_X, 99999}, {S} };
@@ -296,7 +339,7 @@ static void test_fb_clip_and_invalid(void) {
 
 int main(void) {
     test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_dropped_idle(); test_resync_and_open(); test_partial_coords(); test_gpt_slot1_first(); test_gpt_partial_kernel_state(); test_slot_overflow(); test_single_touch_resistive();
-    test_mt_a(); test_calibration(); test_reset(); test_evdev_pipe();
+    test_mt_a(); test_a70s_win7(); test_calibration(); test_reset(); test_evdev_pipe();
     test_fb_565_fast(); test_fb_8888(); test_fb_rotation(); test_fb_clip_and_invalid();
     printf("RÉSUMÉ hal : %d vérifications, %d échec(s)\n", total, fails);
     return fails ? 1 : 0;

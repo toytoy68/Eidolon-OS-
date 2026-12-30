@@ -21,8 +21,9 @@ H5=$(awk '/^armv5te/{for(i=1;i<=NF;i++) if($i ~ /^sha256=/){sub("sha256=","",$i)
 gate() { if "$@" >"$W/gate.log" 2>&1; then tail -1 "$W/gate.log"; else echo "ÉCHEC isa_gate :"; cat "$W/gate.log"; exit 1; fi; }
 
 for n in $PROFILS; do
-  case $n in armv5te) T=arm-linux-gnueabi; CPU="arm926,vfp=off";; armv7-d16) T=arm-linux-gnueabihf; CPU="cortex-a9,vfp-d32=off,neon=off";; esac
-  B="$MB$n"; U="$W/uapi-$n"; mkdir -p "$U"; for d in linux asm asm-generic drm; do cp -r "/usr/$T/include/$d" "$U/"; done
+  case $n in armv5te) T=arm-linux-gnueabi; CPU="arm926,vfp=off";; armv7-d16|armv7-d16-compat) T=arm-linux-gnueabihf; CPU="cortex-a9,vfp-d32=off,neon=off";; esac
+  # compat : mêmes archives mbedTLS ARMv7 (aucun TLS du compilateur : vérifié par tp_gate ci-dessous)
+  B="$MB${n%-compat}"; U="$W/uapi-$n"; mkdir -p "$U"; for d in linux asm asm-generic drm; do cp -r "/usr/$T/include/$d" "$U/"; done
   CF="-Os -std=c99 -Wall -Wextra -Werror -isystem $U -ffunction-sections -fdata-sections -Wl,--gc-sections"
   CC="$S/$n/bin/musl-cc"
   NETD_SRC="$HERE/sat_netd.c $G/net/sat_net.c $UI/panel.c $B/library/libmbedtls.a $B/library/libmbedx509.a $B/library/libmbedcrypto.a"
@@ -35,6 +36,10 @@ for n in $PROFILS; do
   $CC $CF -DSAT_DEMO_NET -DSAT_LAB -I"$UI" -I"$X/hal" -I"$G/net" -I"$HERE" "$UI/panel.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" \
     "$G/net/sat_net.c" "$HERE/sat_netui.c" "$X/demo/sat_demo.c" -o "$W/sat-demo-net-$n"
   if strings "$W/sat-netd-$n" | grep -q SAT_NETD_LAB_DEV_RANDOM; then echo "ÉCHEC : porte de banc dans sat-netd"; exit 1; fi
+  if [ $n = armv7-d16-compat ]; then
+    sh "$X/toolchain/tp_gate.sh" "$W/sat-netd-$n" "$W/sat-netd-lab-$n" "$W/sat-netd-future-$n" "$W/sat-demo-net-$n" >"$W/tp.log" 2>&1 \
+      && tail -1 "$W/tp.log" || { echo "ÉCHEC tp_gate :"; cat "$W/tp.log"; exit 1; }
+  fi
   for b in sat-netd sat-demo-net; do
     if [ $n = armv5te ]; then gate $GATE --profile armv5te --musl-rt-libc "$S/armv5te/lib/libc.a" --musl-rt-sha256 "$H5" "$W/$b-$n"
     else gate $GATE --profile tegra2 "$W/$b-$n"; fi

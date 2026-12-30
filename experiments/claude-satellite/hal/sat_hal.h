@@ -59,6 +59,7 @@ typedef struct {
     int mt_b_seen;                             /* protocole MT B identifié (persistant) */
     int slot_overflow;                         /* contact dans un slot ≥ 31 : non suivi */
     int mt_a_count, mt_a_frame, mt_a_seen;     /* MT A : contacts dans la trame */
+    int mt_a_zero;                             /* MT A : TOUCH_MAJOR 0 dans le contact courant = levé (A70S) */
     int dropped;                               /* SYN_DROPPED reçu, attendre SYN_REPORT */
     int saw_release;                           /* relâchement EXPLICITE vu dans la trame */
     /* état émis */

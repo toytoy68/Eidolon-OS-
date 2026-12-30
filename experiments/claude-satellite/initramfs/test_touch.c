@@ -49,7 +49,15 @@ int main(void) {
     const char *bko[] = {"sat.backlight=", "sat.backlight=../x", "sat.backlight=a/b", "sat.backlight=.hidden", "sat.backlight=a b",
                          "sat.backlight=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"};
     for (unsigned i = 0; i < 6; i++) { Opts o; memset(&o, 0, sizeof o); char b[96]; snprintf(b, sizeof b, "%s", bko[i]); parse_tok(&o, b); assert(!o.bl[0]); }
+    /* Archos A70S (sonde 0.4, 30/12) : accéléromètre MMA7660 (ABS_X/Y sans BTN_TOUCH) ignoré ;
+     * « UNITEC USB Touch (Win7) » MT A + TRACKING_ID + ABS_X/Y + BTN_TOUCH, EVIOCGPROP absent → 2 */
+    { Dev acc = {0}, uni = {0};
+      SET(ABS_X, acc.ab); SET(ABS_Y, acc.ab);
+      SET(ABS_X, uni.ab); SET(ABS_Y, uni.ab); SET(ABS_MT_POSITION_X, uni.ab); SET(ABS_MT_POSITION_Y, uni.ab);
+      SET(ABS_MT_TRACKING_ID, uni.ab); SET(ABS_MT_TOUCH_MAJOR, uni.ab); SET(BTN_TOUCH, uni.kb);
+      assert(touch_score(acc.ab, acc.kb, acc.pr, 0) == 0);
+      assert(touch_score(uni.ab, uni.kb, uni.pr, 0) == 2); }
     /* SM-T560 (sonde du 25/12) : sec_touchscreen MT B direct 5 slots = même profil que ts ; touches seules ignorées */
-    puts("RÉSUMÉ choix du tactile et du framebuffer : 7 profils GT-N5110/SM-T560 + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan + 4 options sat.drm + 8 options sat.power/backlight, OK");
+    puts("RÉSUMÉ choix du tactile et du framebuffer : 9 profils GT-N5110/SM-T560/A70S + 9 options sat.touch + 8 options sat.fb + 5 options sat.fbpan + 4 options sat.drm + 8 options sat.power/backlight, OK");
     return 0;
 }

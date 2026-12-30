@@ -1,15 +1,17 @@
 #!/bin/sh
 # Construit l'initramfs de la première image RAM pour un profil — Claude, 20/12/2026.
-# Usage : build.sh PROFIL SYSROOTS UI_DIR OUTDIR     (PROFIL = armv7-d16 | armv5te)
+# Usage : build.sh PROFIL SYSROOTS UI_DIR OUTDIR     (PROFIL = armv7-d16 | armv7-d16-compat | armv5te)
+# armv7-d16-compat : noyaux 2.6.2x sans TPIDRURO entretenu (Archos A70S) ; garde
+# tp_gate en plus, et essai sous QEMU avec l'auxv privée de HWCAP_TLS (voie kuser).
 # Étapes : sat-init, sat-probe, sat-demo (musl statique) → isa_gate → cpio.gz
 # déterministe → inventaire R10 → deux constructions identiques → essai --dry-run
 # de sat-init sous QEMU sur l'arborescence extraite. AUCUN noyau ici : la taille
 # finale de l'image (noyau + DTB + initramfs) se vérifie avec
 # ../bootimg/bootimg_fit.py fit --image, une fois noyau et PIT connus.
 set -eu
-[ $# -eq 4 ] || { echo "usage: $0 armv7-d16|armv5te SYSROOTS UI_DIR OUTDIR" >&2; exit 2; }
+[ $# -eq 4 ] || { echo "usage: $0 armv7-d16|armv7-d16-compat|armv5te SYSROOTS UI_DIR OUTDIR" >&2; exit 2; }
 P=$1; S=$2; UI=$3; OUT=$4; HERE=$(cd "$(dirname "$0")" && pwd); X="$HERE/.."
-case $P in armv7-d16) T=arm-linux-gnueabihf; PROF=tegra2; CPU="cortex-a9,vfp-d32=off,neon=off";;
+case $P in armv7-d16|armv7-d16-compat) T=arm-linux-gnueabihf; PROF=tegra2; CPU="cortex-a9,vfp-d32=off,neon=off";;
            armv5te)   T=arm-linux-gnueabi;   PROF=armv5te; CPU="arm926,vfp=off";;
            *) echo "profil inconnu" >&2; exit 2;; esac
 mkdir -p "$OUT"; U="$OUT/uapi-$P"; rm -rf "$U"; mkdir -p "$U"
@@ -84,4 +86,17 @@ mkdir -p "$R" && $M --extract "$OUT/initramfs-$P.cpio.gz" "$R.e" $SHAS >/dev/nul
 guard embarque embedded
 guard tactile qemu-arm -cpu "$CPU" "$OUT/test-touch-$P"
 guard supervision sh "$HERE/test_supervision.sh" "$P" "$OUT"
+if [ $P = armv7-d16-compat ]; then
+  # TPIDRURO lu seulement par musl (voie vérifiée) dans TOUS les binaires du profil
+  guard tp-gate sh "$X/toolchain/tp_gate.sh" "$R/init" "$R/bin/sat-demo" "$R/bin/sat-probe" "$OUT/sat-init-lab-$P" "$OUT/sat-demo-lab-$P" "$OUT/test-touch-$P"
+  # même essai PID 1 et même test tactile avec l'auxv d'un noyau 2.6.29 (sans HWCAP_TLS)
+  $CC $CF -DSAT_LAB -I"$X/hal" -Wl,-e,_banc_start "$HERE/sat_init.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" \
+    "$X/toolchain/banc_no_hwcap_tls.S" -o "$OUT/sat-init-lab-notls-$P"
+  $CC $CF -I"$X/hal" -Wl,-e,_banc_start "$HERE/test_touch.c" "$X/hal/sat_hal.c" "$X/hal/sat_hal_linux.c" "$X/hal/sat_hal_drm.c" \
+    "$X/toolchain/banc_no_hwcap_tls.S" -o "$OUT/test-touch-notls-$P"
+  mkdir -p "$R/proc" && printf 'console=tty0 sat.rotation=0 sat.demo_data\n' >"$R/proc/cmdline"
+  guard essai-pid1-sans-hwcap-tls qemu-arm -cpu "$CPU" "$OUT/sat-init-lab-notls-$P" --dry-run "$R"
+  rm -rf "$R/proc"
+  guard tactile-sans-hwcap-tls qemu-arm -cpu "$CPU" "$OUT/test-touch-notls-$P"
+fi
 echo "CONSTRUCTION OK ($P)"
