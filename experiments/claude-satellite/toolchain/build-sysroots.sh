@@ -78,10 +78,13 @@ EOF
 mkdir -p "$OUT"
 V5_FLAGS="-march=armv5te -mtune=arm926ej-s -mfloat-abi=soft -marm"
 V7_FLAGS="-march=armv7-a -mtune=cortex-a9 -mfpu=vfpv3-d16 -mfloat-abi=hard -marm"
+# compat : -mtp=soft, sinon GCC lit TPIDRURO EN LIGNE pour chaque variable __thread
+# du programme (constaté sur l'A70S : test à fils en SIGSEGV, 30/12/2026)
+V7C_FLAGS="$V7_FLAGS -mtp=soft"
 H5=$(build_one armv5te   arm-linux-gnueabi-gcc   arm-linux-musleabi   "$V5_FLAGS" "$OUT/armv5te")
 H7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$OUT/armv7-d16")
 P7C="$HERE/0001-eidolon-armv7-tp-runtime.patch"
-H7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$OUT/armv7-d16-compat" "$P7C")
+H7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7C_FLAGS" "$OUT/armv7-d16-compat" "$P7C")
 {
   echo "musl=$MUSL_VERSION sha256=$MUSL_SHA256 key=$MUSL_KEY_FPR"
   echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
@@ -95,13 +98,13 @@ H7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$
     libgcc-13-dev-armhf-cross 2>/dev/null || echo "(dpkg-query indisponible)"
   echo "armv5te   libc.a sha256=$H5 flags=$V5_FLAGS"
   echo "armv7-d16 libc.a sha256=$H7 flags=$V7_FLAGS"
-  echo "armv7-d16-compat libc.a sha256=$H7C flags=$V7_FLAGS correctif=$(sha256sum "$P7C" | cut -d' ' -f1)"
+  echo "armv7-d16-compat libc.a sha256=$H7C flags=$V7C_FLAGS correctif=$(sha256sum "$P7C" | cut -d' ' -f1)"
 } | tee "$OUT/MANIFEST.txt"
 
 if [ $CHECK_REPRO = 1 ]; then
   R5=$(build_one armv5te   arm-linux-gnueabi-gcc   arm-linux-musleabi   "$V5_FLAGS" "$G/repro5")
   R7=$(build_one armv7-d16 arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$G/repro7")
-  R7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7_FLAGS" "$G/repro7c" "$P7C")
+  R7C=$(build_one armv7-d16-compat arm-linux-gnueabihf-gcc arm-linux-musleabihf "$V7C_FLAGS" "$G/repro7c" "$P7C")
   [ "$R5" = "$H5" ] && [ "$R7" = "$H7" ] && [ "$R7C" = "$H7C" ] && echo "REPRODUCTIBLE : libc.a identiques sur deux constructions" \
     || { echo "ÉCHEC : constructions non reproductibles ($R5/$H5, $R7/$H7)" >&2; exit 1; }
 fi

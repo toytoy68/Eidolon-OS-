@@ -51,6 +51,7 @@ if [ -x "$S/armv7-d16-compat/bin/musl-cc" ]; then
   $CC7C -o "$OUT/sat-probe-armv7-d16-compat" "$HERE/sat-probe.c"
   $CC7C -Wl,-e,_banc_start -o "$OUT/sat-probe-test-compat-notls" "$HERE/sat-probe.c" "$HERE/../toolchain/banc_no_hwcap_tls.S"
   $GATE --profile tegra2 "$OUT/sat-probe-armv7-d16-compat"
+  sh "$HERE/../toolchain/tp_gate.sh" "$OUT/sat-probe-armv7-d16-compat"
   for b in sat-probe-armv7-d16-compat sat-probe-test-compat-notls; do
     set +e; qemu-arm -cpu cortex-a9,vfp-d32=off,neon=off "$OUT/$b" >"$OUT/$b.out" 2>"$OUT/$b.err"; rc=$?; set -e
     [ $rc -eq 0 ] && grep -q "^etape=fin$" "$OUT/$b.err" && ! grep -q PLANTAGE "$OUT/$b.err" \
