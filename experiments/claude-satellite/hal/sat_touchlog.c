@@ -42,13 +42,14 @@ static const char *name(SatEvType t) { return t == SAT_EV_DOWN ? "DOWN" : t == S
 int main(int argc, char **argv) {
     const char *dev = NULL; int secs = 20, w = 800, h = 480, fd, end_on_eof = 0;
 #ifdef SAT_LAB
-    const char *lab_file = NULL;
+    const char *lab_file = NULL; int lab_contacts = 0;
 #endif
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--dev") && i + 1 < argc) dev = argv[++i];
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) secs = atoi(argv[++i]);
 #ifdef SAT_LAB
         else if (!strcmp(argv[i], "--lab-file") && i + 1 < argc) { lab_file = argv[++i]; dev = "/dev/input/event0"; }
+        else if (!strcmp(argv[i], "--lab-contacts") && i + 1 < argc) lab_contacts = atoi(argv[++i]);   /* -1 = A70S */
 #endif
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) { if (sscanf(argv[++i], "%dx%d", &w, &h) != 2) return 2; }
         else { fprintf(stderr, "usage : sat-touchlog --dev /dev/input/eventN [--seconds 1..60] [--size LxH]\n"); return 2; }
@@ -64,7 +65,11 @@ int main(int argc, char **argv) {
 #endif
     fd = sat_evdev_open(dev, &c);    /* O_RDONLY | O_NONBLOCK, sans EVIOCGRAB */
     if (fd < 0) { fprintf(stderr, "sat-touchlog : ouverture %s : %s\n", dev, strerror(errno)); return 3; }
-    int k0 = end_on_eof ? 0 : sat_evdev_contacts(fd);
+    int k0;
+#ifdef SAT_LAB
+    if (end_on_eof) k0 = lab_contacts; else
+#endif
+    k0 = sat_evdev_contacts(fd);
     printf("plages x=%d..%d y=%d..%d surface=%dx%d contacts_noyau=%d\n", c.min_x, c.max_x, c.min_y, c.max_y, w, h, k0);
     SatInput in; sat_input_init(&in, &c); sat_input_open_state(&in, k0);
     uint64_t t0 = mono_ms(), end = t0 + (uint64_t)secs * 1000u; unsigned nev = 0, ng = 0;
@@ -88,7 +93,12 @@ int main(int argc, char **argv) {
             if (sat_input_feed(&in, type, code, val, now, &g) > 0) {
                 printf("geste %llu %s %d %d\n", (unsigned long long)(now - t0), name(g.type), g.x, g.y); ng++; }
             if (in.want_resync) {
-                int k = sat_input_resync(&in, sat_evdev_contacts(fd), now, &g);
+                int kc;
+#ifdef SAT_LAB
+                if (end_on_eof) kc = lab_contacts; else
+#endif
+                kc = sat_evdev_contacts(fd);
+                int k = sat_input_resync(&in, kc, now, &g);
                 if (k > 0) { printf("geste %llu %s %d %d (resync)\n", (unsigned long long)(now - t0), name(g.type), g.x, g.y); ng++; }
             }
         }

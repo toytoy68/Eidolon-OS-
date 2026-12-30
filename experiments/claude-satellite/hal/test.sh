@@ -69,6 +69,21 @@ PY
   for a in "--dev /dev/input/event32" "--dev /dev/input/event03" "--dev /dev/mem" "--dev /dev/input/event3 --seconds 61"; do
     set +e; qemu-arm "$W/sat-touchlog-armv7-d16-compat" $a >/dev/null 2>&1; rc=$?; set -e
     [ $rc = 2 ] || { echo "ÉCHEC sat-touchlog accepte « $a »"; exit 1; }; done
+  # capture RÉELLE de l'A70S (31/12) : contacts_noyau = -1, relâchement par TOUCH_MAJOR 0 ;
+  # gestes attendus figés (1er contact avalé comme preuve « tous levés », 2 doigts sans geste)
+  python3 - "$HERE/fixtures/a70s-touch-2026-12-31.txt" "$W/a70s.bin" <<'PY'
+import struct,sys
+E=[struct.pack('<IIHHi',0,0,int(f[2]),int(f[3]),int(f[4])) for f in (l.split() for l in open(sys.argv[1]) if l.startswith('ev '))]
+assert len(E) == 820, len(E)
+open(sys.argv[2],'wb').write(b''.join(E))
+PY
+  cc $CF -std=gnu99 -fsanitize=address,undefined -fno-sanitize-recover=all -DSAT_LAB $TL -o "$W/tl-host"
+  for r in "$W/tl-host" "qemu-arm -cpu cortex-a8,vfp-d32=off,neon=off $W/sat-touchlog-lab"; do
+    $r --lab-file "$W/a70s.bin" --lab-contacts -1 | grep "^geste" | cut -d' ' -f3- >"$W/a70s.gestes"
+    cmp -s "$W/a70s.gestes" "$HERE/fixtures/a70s-touch-2026-12-31.gestes" || { echo "ÉCHEC relecture A70S ($r)"; diff "$HERE/fixtures/a70s-touch-2026-12-31.gestes" "$W/a70s.gestes" | head; exit 1; }
+  done
+  grep -c . "$HERE/fixtures/a70s-touch-2026-12-31.gestes" >/dev/null
+  echo "OK   capture réelle A70S (820 événements, contacts_noyau=-1) : $(wc -l <"$HERE/fixtures/a70s-touch-2026-12-31.gestes") gestes attendus (tape, glissement, coin) sur hôte ASan et ARM compat"
   echo "OK   sat-touchlog : séquence Win7 MT A → DOWN centre, 2 MOVE, UP (TOUCH_MAJOR 0), DOWN coin, UP ; arguments hors event0..31 / 60 s refusés ; tp_gate, isa_gate"
   cp "$W/sat-touchlog-armv7-d16-compat" "${TOUCHLOG_OUT:-/dev/null}" 2>/dev/null || true
 fi

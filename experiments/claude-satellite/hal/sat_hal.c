@@ -132,7 +132,7 @@ static void clear_raw(SatInput *in) {
     in->raw_x = in->raw_y = in->have_x = in->have_y = 0;
     in->btn_touch = in->pressure = in->have_pressure = 0;
     in->cur_slot = in->slot0_active = in->other_slots = in->slot_overflow = 0;   /* mt_b_seen conservé */
-    in->mt_a_count = in->mt_a_frame = in->mt_a_seen = in->mt_a_zero = 0;
+    in->mt_a_count = in->mt_a_frame = in->mt_a_seen = in->mt_a_zero = in->mt_a_reports = 0;
     in->saw_release = 0;
 }
 
@@ -172,13 +172,18 @@ void sat_input_open_state(SatInput *in, int contacts) {
 
 static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
     /* Contact présent ? Priorité : MT A (trame), MT B (slot 0), BTN_TOUCH ; pression. */
-    int touching, multi, release = in->saw_release;
+    int touching, multi, release = in->saw_release, mta_all_up = 0;
     in->saw_release = 0;
     if (in->mt_a_seen) {
         touching = in->mt_a_frame > 0;
         multi = in->mt_a_frame > 1;
         if (in->mt_a_frame == 0) release = 1;   /* trame MT A sans contact = relâchement explicite */
-        in->mt_a_frame = 0;
+        /* MT A : chaque trame décrit TOUS les contacts. Une trame qui contient au moins un
+         * SYN_MT_REPORT et aucun contact posé (vide, ou TOUCH_MAJOR 0 partout) est donc une
+         * preuve « tous levés » venue du périphérique lui-même : elle vaut la relecture du
+         * noyau, impossible sur l'A70S (ni BTN_TOUCH ni slots : contacts_noyau = -1). */
+        mta_all_up = in->mt_a_frame == 0 && in->mt_a_reports > 0;
+        in->mt_a_frame = 0; in->mt_a_reports = 0;
     } else if (in->mt_b_seen) {
         /* MT B : seul le slot 0 porte le geste ; BTN_TOUCH (émulation du pointeur)
          * peut refléter un AUTRE slot et ses coordonnées ne sont pas les nôtres */
@@ -207,7 +212,8 @@ static int frame_end(SatInput *in, uint64_t now, SatEvent *out) {
     }
     if (in->blocked) {                             /* attendre « tous levés » confirmé */
         if (!any_contact && (!in->proof_needed || release)) {
-            if (in->kernel_proof) { in->want_resync = 1; return 0; }   /* relâchement candidat : relire le noyau */
+            if (in->kernel_proof && !mta_all_up) { in->want_resync = 1; return 0; }   /* relâchement candidat : relire le noyau */
+            in->kernel_proof = 0;
             return unblock(in, now, out);
         }
         return 0;
@@ -239,7 +245,7 @@ int sat_input_feed(SatInput *in, uint16_t type, uint16_t code, int32_t value, ui
         if (code == SYN_MT_REPORT_) {
             /* SYN_MT_REPORT n'existe qu'en MT A : un ABS_MT_TRACKING_ID vu plus tôt dans la
              * trame (pilotes « Win7 » comme celui de l'A70S) ne fait pas un MT B */
-            in->mt_a_seen = 1; in->mt_b_seen = 0; in->slot0_active = 0;
+            in->mt_a_seen = 1; in->mt_b_seen = 0; in->slot0_active = 0; in->mt_a_reports++;
             if (in->mt_a_count && !in->mt_a_zero) in->mt_a_frame++;
             in->mt_a_count = 0; in->mt_a_zero = 0; return 0;
         }

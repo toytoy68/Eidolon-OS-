@@ -218,6 +218,24 @@ static void test_a70s_win7(void) {
         CHECK(ok, msg);
     }
 }
+/* état inconnu à l'ouverture (contacts_noyau = -1, cas A70S) : en MT A, une trame complète
+ * sans contact posé vaut preuve « tous levés » ; en MT B, toujours exiger le noyau */
+static void test_unknown_open(void) {
+    SatInput in; SatCalib c = calib(); sat_input_init(&in, &c); ngot = 0;
+    sat_input_open_state(&in, -1);
+    Ev a[] = { {EV_ABS, ABS_MT_TRACKING_ID, 0}, {EV_ABS, ABS_MT_POSITION_X, 100}, {EV_ABS, ABS_MT_POSITION_Y, 100}, {EV_ABS, ABS_MT_TOUCH_MAJOR, 1}, {EV_SYN, SYN_MT_REPORT, 0}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, 0}, {EV_ABS, ABS_MT_POSITION_X, 100}, {EV_ABS, ABS_MT_POSITION_Y, 100}, {EV_ABS, ABS_MT_TOUCH_MAJOR, 0}, {EV_SYN, SYN_MT_REPORT, 0}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, 0}, {EV_ABS, ABS_MT_POSITION_X, 4095}, {EV_ABS, ABS_MT_POSITION_Y, 0}, {EV_ABS, ABS_MT_TOUCH_MAJOR, 1}, {EV_SYN, SYN_MT_REPORT, 0}, {S} };
+    run(&in, a, (int)(sizeof a / sizeof a[0]));
+    CHECK(ngot == 1 && got[0].type == SAT_EV_DOWN && got[0].x == 799 && got[0].y == 0 && !in.want_resync,
+          "MT A, état inconnu à l'ouverture : 1er contact avalé, trame « levé » = preuve, appui suivant accepté");
+    SatInput b; sat_input_init(&b, &c); ngot = 0;
+    sat_input_open_state(&b, -1);
+    Ev e[] = { {EV_ABS, ABS_MT_SLOT, 0}, {EV_ABS, ABS_MT_TRACKING_ID, 3}, {EV_ABS, ABS_MT_POSITION_X, 10}, {EV_ABS, ABS_MT_POSITION_Y, 10}, {S},
+               {EV_ABS, ABS_MT_TRACKING_ID, -1}, {S} };
+    run(&b, e, (int)(sizeof e / sizeof e[0]));
+    CHECK(ngot == 0 && b.blocked && b.want_resync, "MT B, état inconnu : relâchement candidat → relecture du noyau exigée (règle inchangée)");
+}
 static void test_calibration(void) {
     SatInput in; SatCalib c = {100, 900, 50, 950, 1, 1, 0, 800, 480, 0, 0}; sat_input_init(&in, &c); ngot = 0;
     Ev e[] = { {EV_ABS, ABS_X, 100}, {EV_ABS, ABS_Y, 950}, {EV_KEY, BTN_TOUCH, 1}, {S}, {EV_ABS, ABS_X, 99999}, {S} };
@@ -339,7 +357,7 @@ static void test_fb_clip_and_invalid(void) {
 
 int main(void) {
     test_mt_b_tap(); test_slide_move(); test_second_finger(); test_dropped(); test_dropped_still_touching(); test_dropped_idle(); test_resync_and_open(); test_partial_coords(); test_gpt_slot1_first(); test_gpt_partial_kernel_state(); test_slot_overflow(); test_single_touch_resistive();
-    test_mt_a(); test_a70s_win7(); test_calibration(); test_reset(); test_evdev_pipe();
+    test_mt_a(); test_a70s_win7(); test_unknown_open(); test_calibration(); test_reset(); test_evdev_pipe();
     test_fb_565_fast(); test_fb_8888(); test_fb_rotation(); test_fb_clip_and_invalid();
     printf("RÉSUMÉ hal : %d vérifications, %d échec(s)\n", total, fails);
     return fails ? 1 : 0;
