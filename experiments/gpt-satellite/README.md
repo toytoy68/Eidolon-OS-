@@ -151,6 +151,12 @@ l'attente d'une réponse. Il n'est jamais présent sur le clavier, la page
 vocale, les visuels plein écran ni les réglages (hors bouton de préférence).
 Aucun son, accès réseau ou actionneur. Préférences en RAM comme les widgets.
 
+Retouche du 30/12 : robe fauve crème plus claire, masque et oreilles foncés
+conservés, queue courte et plaquée sur la croupe (au lieu de la spirale
+saillante). Les sept poses utilisent le même atlas 40 × 28, 4 bits/pixel,
+et le même rendu agrandi à 60 × 42 sur A70S. Aucun coût mémoire ou cadence
+supplémentaire ; zones tactiles et animation inchangées.
+
 Aperçu : [animation](previews/carlin-anime.gif) · [poses](previews/carlin-poses.png) ·
 [personnalisation](previews/carlin-personnalisation.png).
 Voir [la note technique](../../docs/interface-multimedia-eidolon/gpt/2026-12-24-carlin.md).

@@ -8,9 +8,9 @@ from PIL import Image, ImageDraw
 W, H = 40, 28
 # 0 is transparent. Dark outline, coat, muzzle, cream, teal collar...
 PALETTE = [
-    (0,0,0), (44,31,34), (149,91,61), (222,168,110),
-    (248,206,151), (255,231,189), (90,59,57), (30,23,29),
-    (255,248,227), (28,180,158), (255,151,145), (181,117,78),
+    (0,0,0), (44,31,34), (177,133,91), (239,204,157),
+    (255,233,193), (255,245,219), (90,59,57), (30,23,29),
+    (255,248,227), (28,180,158), (255,151,145), (206,161,111),
     (14,26,38), (255,204,107), (116,152,175), (255,255,255),
 ]
 
@@ -49,6 +49,14 @@ def draw_pose(pose):
     def collar(x,y):
         line([(x,y),(x+7,y+3),(x+14,y)],9,2)
         rect((x+7,y+3,x+8,y+4),13)
+    def tail(x,y):
+        # A low, tight fold of fawn fur on the rump, not a long spiral.
+        # Solid silhouette, with a single shallow internal crease.
+        ellipse((x,y,x+7,y+6),3)
+        line([(x+2,y+2),(x+3,y+1),(x+5,y+2)],4)
+        line([(x+5,y+2),(x+5,y+3),(x+4,y+4),(x+3,y+4)],11)
+        # Shared lower edge blends into the coat rather than dangling.
+        line([(x+4,y+5),(x+6,y+4)],3,2)
     # Muted ground shadow, never an opaque rectangular background.
     ellipse((2,24,37,27),12,12)
     if pose == 'walk_a' or pose == 'walk_b':
@@ -59,9 +67,7 @@ def draw_pose(pose):
         ellipse((5,10,27,22),3)
         ellipse((8,11,23,16),4,4)
         line([(8,20),(14,21),(23,19)],11)
-        # 6-pixel curl at the rump, with dark outside and golden inside.
-        line([(9,13),(4,12),(2,9),(3,6),(6,5),(9,7),(9,9),(6,10),(5,8),(7,7)],1,3)
-        line([(9,13),(4,12),(2,9),(3,6),(6,5),(9,7),(9,9),(6,10),(5,8),(7,7)],3,1)
+        tail(6,8)
         if alt:
             polygon([(12,17),(17,18),(20,23),(24,24),(24,26),(18,26),(14,23)],3)
             polygon([(23,18),(27,18),(24,23),(17,24),(17,26),(23,26),(27,24)],4)
@@ -73,8 +79,7 @@ def draw_pose(pose):
     elif pose == 'nap':
         ellipse((4,14,30,24),3)
         ellipse((6,14,21,19),4,4)
-        line([(7,17),(3,16),(2,13),(4,11),(7,11),(9,14),(6,15)],1,3)
-        line([(7,17),(3,16),(2,13),(4,11),(7,11),(9,14),(6,15)],3)
+        tail(5,13)
         ellipse((26,22,36,26),4)
         face(17,7,closed=True)
         line([(29,3),(33,3),(29,7),(33,7)],14)
@@ -85,8 +90,7 @@ def draw_pose(pose):
         ellipse((14,14,26,24),5,5)
         ellipse((8,21,17,26),3)
         ellipse((23,21,32,26),3)
-        line([(12,19),(5,18),(3,15),(4,12),(7,12),(9,14),(7,16)],1,3)
-        line([(12,19),(5,18),(3,15),(4,12),(7,12),(9,14),(7,16)],3,1)
+        tail(8,16)
         collar(13,15)
         face(10+int(pose=='think'),1)
         if pose=='greet':
