@@ -259,7 +259,8 @@ static void check_pet(int w,int h){
     assert(panel_set_pet(&s,-1,1)==-1&&panel_set_pet(&s,ROOM_COUNT,1)==-1);
     assert(panel_set_pet(&s,ROOM_SALON,2)==-1);
     PanelRect a=panel_pet_rect(&s,w,h);assert(a.w>0&&a.h>0);
-    assert(a.y>=379*h/480&&a.y+a.h<=409*h/480);
+    if(w==800)assert(a.w==60&&a.h==42);
+    assert(a.y>=(w==800?364:379)*h/480&&a.y+a.h<=409*h/480);
     /* Actual visible differences confined to old/new rectangles at 5 Hz. */
     size_t stride=(size_t)w+3,n=stride*h;
     uint16_t *old=malloc((n+2)*sizeof *old),*cur=malloc((n+2)*sizeof *cur);assert(old&&cur);
@@ -278,9 +279,9 @@ static void check_pet(int w,int h){
     for(unsigned f=0;f<800;f++){
         panel_tick(&s,(uint64_t)(f+2)*200);
         PanelRect r=panel_pet_rect(&s,w,h);
-        assert(r.x>=20*w/800&&r.x+r.w<=780*w/800&&r.y>=379*h/480&&r.y+r.h<=409*h/480);
+        assert(r.x>=20*w/800&&r.x+r.w<=780*w/800&&r.y>=(w==800?364:379)*h/480&&r.y+r.h<=409*h/480);
         s.page=PANEL_HOME;r=panel_pet_rect(&s,w,h);
-        assert(r.x>=205*w/800&&r.x+r.w<=455*w/800&&r.y>=14*h/480&&r.y+r.h<=42*h/480);
+        assert(r.x>=205*w/800&&r.x+r.w<=455*w/800&&r.y>=(w==800?8:14)*h/480&&r.y+r.h<=(w==800?50:42)*h/480);
         s.page=PANEL_WELCOME;
     }
     /* Pet interaction is local, cannot arm PTT, chat or change page. */
@@ -319,4 +320,54 @@ static void check_pet(int w,int h){
     for(int y=0;y<h;y++)for(int x=w;x<(int)stride;x++)assert(after.pixels[(size_t)y*stride+x]==0x1234);
     free(old);free(cur);
 }
-int main(void){check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);check_pet(800,480);check_pet(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+
+static int overlaps(PanelRect a,PanelRect b){
+    return a.w>0&&a.h>0&&b.w>0&&b.h>0&&a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;
+}
+static void check_archos_layout(void){
+    enum { W=800,H=480 };
+    PanelState s;panel_init(&s,1);panel_connect(&s,1);s.chat_capable=1;
+    PanelRect chat=panel_chat_rect(W,H),save=panel_screen_save_rect(W,H);
+    assert(chat.h==42&&save.h==40&&panel_screen_always_rect(W,H).h==40);
+    assert(panel_screen_settings_rect(W,H).h==40&&panel_edit_rect(W,H).h==40);
+    assert(!overlaps(save,panel_screen_always_rect(W,H)));
+    for(int i=0;i<34;i++){
+        PanelRect a=panel_chat_key_rect(W,H,i);
+        assert(a.h>=40&&a.x>=0&&a.y>=0&&a.x+a.w<=W&&a.y+a.h<=H);
+        for(int j=0;j<i;j++)assert(!overlaps(a,panel_chat_key_rect(W,H,j)));
+        for(int j=0;j<5;j++)assert(!overlaps(a,panel_nav_rect(W,H,j)));
+    }
+    for(int i=0;i<5;i++){
+        assert(!overlaps(save,panel_nav_rect(W,H,i)));
+        assert(!overlaps(panel_screen_settings_rect(W,H),panel_nav_rect(W,H,i)));
+    }
+    /* Full mascot path, each roaming page; actual bounds disjoint from
+       actionable header/nav, including at the extremes and after mirroring. */
+    const PanelPage pages[]={PANEL_WELCOME,PANEL_HOME,PANEL_MEDIA,PANEL_STATUS,PANEL_CHAT};
+    for(unsigned f=0;f<800;f++){
+        panel_tick(&s,(uint64_t)f*200);
+        for(unsigned j=0;j<sizeof pages/sizeof *pages;j++){
+            s.page=pages[j];s.chat_phase=s.page==PANEL_CHAT?CHAT_BUSY:CHAT_IDLE;
+            PanelRect pet=panel_pet_rect(&s,W,H);
+            assert(pet.w==60&&pet.h==42&&!overlaps(pet,chat));
+            assert(pet.x>=0&&pet.y>=0&&pet.x+pet.w<=W&&pet.y+pet.h<=H);
+            for(int i=0;i<5;i++)assert(!overlaps(pet,panel_nav_rect(W,H,i)));
+            if(s.page==PANEL_WELCOME)assert(pet.y>=364);
+        }
+    }
+    s.chat_phase=CHAT_IDLE;s.page=PANEL_CHAT;s.chat_keyboard=1;
+    /* The bottom three pixels of regular keys were not tappable before. */
+    PanelRect key=panel_chat_key_rect(W,H,0);
+    panel_pointer(&s,W,H,key.x+key.w/2,key.y+key.h-1,PANEL_DOWN,s.now_ms);
+    panel_pointer(&s,W,H,0,0,PANEL_UP,s.now_ms);
+    assert(!strcmp(s.chat_draft,"a")&&!s.pressing);
+    s.page=PANEL_WELCOME;
+    tap(&s,W,H,panel_edit_rect(W,H));assert(s.page==PANEL_CUSTOMIZE);
+    tap(&s,W,H,panel_screen_settings_rect(W,H));assert(s.page==PANEL_SCREEN_SETTINGS);
+    /* Close to bottom edge, never falls through to navigation. */
+    panel_pointer(&s,W,H,save.x+save.w/2,save.y+save.h-1,PANEL_DOWN,s.now_ms);
+    assert(s.page==PANEL_SCREEN_SETTINGS&&!s.pressing);
+    panel_pointer(&s,W,H,0,0,PANEL_UP,s.now_ms);
+    puts("A70S: 34 touch targets + 4000 mascot positions + compact edge taps OK");
+}
+int main(void){check_archos_layout();check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);check_pet(800,480);check_pet(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}

@@ -195,3 +195,30 @@ les modules worker-side `audio/` ne sont pas reliés à sat-demo ni au
 réseau PCM réel. Ne pas les lier à la première image RAM. Le contrat
 appelle une supervision indépendante et une liaison audio authentifiée
 dans un lot suivant. Voir le rapport GPT 2026-12-27.
+
+## Archos A70S — 800 × 480 natif (30/12/2026)
+
+Le moteur accepte déjà cette résolution. Le profil compact agrandit le
+carlin de 40 × 28 à 60 × 42 pixels (échelle entière 3:2 par intervalles,
+sans nouvel atlas), conserve 5 Hz et réserve une piste libre de y=364 à 405
+au-dessus de la navigation. Les cartes et l'horloge sont légèrement resserrées.
+L'en-tête dispose également d'une zone dédiée ; aucun chevauchement avec Chat.
+Les boutons de personnalisation, de veille et le clavier AZERTY sont agrandis
+à au moins 40 pixels de haut. Les coordonnées de toucher suivent le rendu.
+Les préférences et la politique PTT sont inchangées.
+
+[Aperçu accueil A70S](previews/a70s-accueil-800.png) ·
+[Carlin animé (extrait, 5 Hz)](previews/a70s-carlin-800.gif) ·
+[Chat, clavier, veille et graphique](previews/a70s-chat-reglages-800.png).
+Toutes les valeurs et dates visibles sont des exemples de laboratoire.
+
+Validation hôte : `make test power-test kms-test`, dont 34 zones clavier,
+4 000 positions du carlin et appuis en bordure des nouveaux boutons.
+Comparaison de 88 rendus déterministes 1280 × 800 avec la version antérieure :
+identiques octet pour octet. Pas de modification d'ABI, HAL, réseau, audio ni
+persistance ; aucun binaire ARM ou essai matériel de cette révision. La HAL
+du A70S devra copier le RGB565 du moteur vers le framebuffer ARGB 32 bits
+(800 × 480, stride mesuré 3 200 octets), en tampon unique au premier essai.
+Le calibrage MT type A et les mesures de fluidité restent à réaliser sur la
+tablette ; la qualification ARM avec le profil compat et sa garde TP relève
+du banc de Claude. Aucun flash nécessaire pour ce lot.
