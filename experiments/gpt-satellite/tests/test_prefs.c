@@ -92,9 +92,9 @@ static void storage(void){
     CHECK(panel_prefs_store_open(&q,&b,d)<0);
     CHECK(!panel_set_room(&a,ROOM_CHAMBRE));CHECK(!panel_set_screen(&a,ROOM_CHAMBRE,(PanelPowerPrefs){45,5,30000,60000}));
     a.page=PANEL_SCREEN_SETTINGS;PanelRect save=panel_screen_save_rect(800,480);
-    event(&a,800,480,save,PANEL_DOWN);CHECK(a.prefs_save_requested);
+    event(&a,800,480,save,PANEL_DOWN);CHECK(!a.prefs_save_requested);
     CHECK(!panel_prefs_store_service(&p,&a)&&access(file,F_OK)<0);
-    event(&a,800,480,save,PANEL_UP);a.chat_phase=CHAT_BUSY;
+    event(&a,800,480,save,PANEL_UP);CHECK(a.prefs_save_requested);a.chat_phase=CHAT_BUSY;
     CHECK(!panel_prefs_store_service(&p,&a)&&a.prefs_save_requested);
     a.chat_phase=CHAT_IDLE;CHECK(panel_prefs_store_service(&p,&a)==1);
     struct stat s1,s2;CHECK(!stat(file,&s1)&&s1.st_size==64&&(s1.st_mode&0777)==0600);

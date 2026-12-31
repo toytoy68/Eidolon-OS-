@@ -75,8 +75,8 @@ static void gesture_tests(int w,int h){
     touch(&p,&s,w,h,nav,PANEL_DOWN,335);CHECK(s.page==PANEL_CHAT);
     touch(&p,&s,w,h,nav,PANEL_UP,336);CHECK(s.page==PANEL_CHAT);
     CHECK(panel_power_frame_presented(&p,&s,panel_power_frame_token(&p),337)==1);
-    touch(&p,&s,w,h,nav,PANEL_DOWN,338);CHECK(s.page==PANEL_STATUS);
-    touch(&p,&s,w,h,nav,PANEL_UP,339);
+    touch(&p,&s,w,h,nav,PANEL_DOWN,338);CHECK(s.page==PANEL_CHAT);
+    touch(&p,&s,w,h,nav,PANEL_UP,339);CHECK(s.page==PANEL_STATUS);
     /* Time regression is terminal and disarms. */
     CHECK(panel_power_tick(&p,&s,338)<0&&p.fault&&!s.pressing&&!s.chat_send_armed);
     CHECK(panel_power_wake_local(&p,&s,400)<0);
