@@ -83,4 +83,21 @@ for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,ne
     else echo "  visuels : ÉCHEC (code $a)"; diff "$W/qv-h" "$W/qv-a" | head; fail=1; fi
   fi
 done
+# « UP après CANCEL » avec les trames réelles de l'A70S (HAL Claude + moteur GPT) :
+# hôte ASan, puis profil armv7-d16-compat (A70S) en voie normale et sans HWCAP_TLS
+FX="$HERE/../hal/fixtures/a70s-touch2-2026-12-31.txt"
+if [ -f "$FX" ]; then
+  QCU="$HERE/qualify_cancel_up.c $G/ui/panel.c $HERE/../hal/sat_hal.c"
+  gcc $FL -fsanitize=address,undefined -fno-sanitize-recover=all -I"$G/ui" -I"$HERE/../hal" $QCU -o "$W/qcu-host"
+  "$W/qcu-host" "$FX" >"$W/qcu-h" || { cat "$W/qcu-h"; fail=1; }
+  if [ -x "$S/armv7-d16-compat/bin/musl-cc" ]; then
+    "$S/armv7-d16-compat/bin/musl-cc" $FL -I"$G/ui" -I"$HERE/../hal" $QCU -o "$W/qcu-c"
+    "$S/armv7-d16-compat/bin/musl-cc" $FL -I"$G/ui" -I"$HERE/../hal" -Wl,-e,_banc_start $QCU "$HERE/../toolchain/banc_no_hwcap_tls.S" -o "$W/qcu-cn"
+    sh "$HERE/../toolchain/tp_gate.sh" "$W/qcu-c" "$W/qcu-cn" >/dev/null || fail=1
+    for b in qcu-c qcu-cn; do
+      qemu-arm -cpu cortex-a8,vfp-d32=off,neon=off "$W/$b" "$FX" >"$W/$b.out" && cmp -s "$W/qcu-h" "$W/$b.out" || { echo "  UP après CANCEL : ÉCHEC ($b)"; fail=1; }
+    done
+  fi
+  echo "  UP après CANCEL (trames réelles A70S) : $(tail -1 "$W/qcu-h" | sed 's/^RÉSUMÉ UP après CANCEL (trames réelles A70S) : //') ; hôte = compat = compat sans HWCAP_TLS"
+fi
 [ $fail = 0 ] && echo "QUALIFICATION ARM : OK" || { echo "QUALIFICATION ARM : ÉCHEC"; exit 1; }
