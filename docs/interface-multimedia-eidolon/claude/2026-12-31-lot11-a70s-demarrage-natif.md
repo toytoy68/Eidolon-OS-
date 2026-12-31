@@ -76,3 +76,24 @@ cette session.
 - Ligne de commande du noyau SDE (console `ttyS2` selon le wiki Ubuntu : le journal ira
   sur le port série, pas à l'écran).
 - Le noyau SDE monte-t-il tmpfs (`CONFIG_TMPFS`) ? Le repli ramfs couvre le cas contraire.
+
+## 6. Mise à jour du 31/12 après-midi
+
+- **Constat de toytoy** : menu de récupération d'origine, la SDE n'est **pas** installée.
+- **Fichier SDE** : deux copies trouvées (MediaFire et Softpedia), identiques à l'octet
+  près. 68 973 736 o, SHA-256 `32627508…0cedb`. Je l'ai relu en lecture seule depuis le
+  PC de toytoy. Structure : `AOS2`, puis un bloc `SIG1` de 128 octets (signature RSA-1024
+  d'Archos), puis un bloc `CIPH` et une charge **chiffrée** (entropie 8,0 bits par octet).
+  Le contenu ne peut pas être inspecté, et je n'essaie pas de le déchiffrer. Seul le
+  recovery de la tablette vérifie la signature.
+- **Option A abandonnée.** Le noyau de la SDE est inaccessible (chiffré), et la SDE
+  demande de flasher un couple noyau + initramfs.
+- **Option B réalisée.** Les sources GPL officielles sont sur GitHub
+  (`archos-sa/archos-gpl-gen8-kernel`), avec une carte A70S complète (1 478 lignes) et le
+  `linux.config` d'Archos. Le `zImage` se construit et il est reproductible
+  (`kernel-a70s/`, `6b3e0702…eeb9`, 2 383 488 o). Voir son README.
+- **sat-init** attend désormais jusqu'à 10 s l'écran tactile USB, en recréant les nœuds
+  si `/dev` est le repli. Initramfs compat : 169 880 o, `d52617ac…8ea3`, reproductible.
+- **Couple prêt pour le premier essai (non transmis, aucun flash) :** `zImage-a70s` et
+  `initramfs-armv7-d16-compat.cpio.gz`, à renommer `zImage` et `initramfs.cpio.gz` pour
+  le menu SDE. Il reste soumis aux étapes 3 et 4 du §4.

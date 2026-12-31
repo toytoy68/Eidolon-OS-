@@ -37,6 +37,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <linux/input.h>
 
@@ -127,6 +128,7 @@ int dev_populate(const char *sysroot, const char *devroot) {
     return made;
 }
 
+static int g_devfallback;   /* /dev en tmpfs/ramfs (noyau < 2.6.32) : nœuds à recréer au fil des sondages */
 static void mount_virtual(void) {
     if (dry) { logf_("(essai) montages proc, sysfs, devtmpfs %s", "ignorés"); return; }
     mkdir("/proc", 0555); mkdir("/sys", 0555); mkdir("/dev", 0755);
@@ -137,7 +139,7 @@ static void mount_virtual(void) {
         /* 2.6.29 (A70S) : devtmpfs inconnu → tmpfs (ou ramfs) + nœuds caractère depuis /sys */
         if (!mount("tmpfs", "/dev", "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=0755,size=64k") ||
             !mount("ramfs", "/dev", "ramfs", MS_NOSUID | MS_NOEXEC, NULL)) {
-            char n[16]; snprintf(n, sizeof n, "%d", dev_populate("/sys", "/dev"));
+            char n[16]; snprintf(n, sizeof n, "%d", dev_populate("/sys", "/dev")); g_devfallback = 1;
             logf_("devtmpfs absent (noyau < 2.6.32) : repli tmpfs, %s nœuds caractère depuis /sys", n);
         } else { logf_("devtmpfs : %s", strerror(e)); logf_("repli tmpfs/ramfs impossible : %s", strerror(errno)); }
     }
@@ -310,7 +312,16 @@ int main(int argc, char **argv) {
     if (r) logf_("sonde : code %s", r == 127 ? "127 (absente)" : "non nul");
 
     char touch[64];
-    if (find_touch(touch, sizeof touch, o.touch[0] ? o.touch : NULL)) { logf_("aucun écran tactile trouvé : %s", "mire de secours"); fallback_pattern(o.rotation); }
+    /* écran tactile USB (A70S : « UNITEC USB Touch » sur EHCI) : l'énumération USB finit APRÈS
+     * le lancement de /init ; on sonde jusqu'à 10 s, en recréant les nœuds si /dev est le repli */
+    int tr = find_touch(touch, sizeof touch, o.touch[0] ? o.touch : NULL);
+    for (int t = 0; tr && !dry && t < 20; t++) {
+        struct timespec w = {0, 500000000L}; nanosleep(&w, NULL);
+        if (g_devfallback) (void)dev_populate("/sys", "/dev");
+        tr = find_touch(touch, sizeof touch, o.touch[0] ? o.touch : NULL);
+        if (!tr) logf_("écran tactile apparu après attente : %s", touch);
+    }
+    if (tr) { logf_("aucun écran tactile trouvé : %s", "mire de secours"); fallback_pattern(o.rotation); }
     else {
         char rot[8]; snprintf(rot, sizeof rot, "%d", o.rotation);
         char pm[16]; snprintf(pm, sizeof pm, "%d", o.pmin);
