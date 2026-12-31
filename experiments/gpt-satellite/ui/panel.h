@@ -63,6 +63,12 @@ typedef struct {
     PanelClock clock;
     uint64_t clock_ms;
     int clock_valid, pointer_down;
+    /* Local tap candidate: no effect until all contacts are released. */
+    PanelRect tap_rect;
+    int tap_action, tap_arg, tap_width, tap_height;
+    PanelPage tap_page;
+    PanelRoom tap_room;
+    int tap_keyboard, tap_layer;
     int room_has[ROOM_COUNT], temp_tenths[ROOM_COUNT], humidity[ROOM_COUNT];
     uint64_t room_ms[ROOM_COUNT];
     int chat_capable, chat_keyboard, chat_layer, chat_send_armed, chat_cancel;
@@ -141,7 +147,10 @@ int panel_snapshot(PanelState *s, int solar_w, int house_w, int battery_pct, int
 void panel_tick(PanelState *s, uint64_t now_ms);
 /* Adapter emits one DOWN per physical gesture, zero or more MOVE, and UP
  * when ALL contacts are released. CANCEL stops and blocks until a fresh UP.
- * Coordinates are logical framebuffer pixels; UP/CANCEL ignore x/y.
+ * Ordinary controls commit only on UP after a valid DOWN; MOVE outside
+ * the original target, CANCEL, duplicate DOWN and invalid time disarm them.
+ * PTT alone starts immediately on DOWN. Coordinates are logical framebuffer
+ * pixels; UP/CANCEL ignore x/y (UP still requires matching layout dimensions).
  * now_ms: current monotonic milliseconds sampled at dispatch, same as tick. */
 void panel_pointer(PanelState *s, int w, int h, int x, int y, PanelPointerEvent event, uint64_t now_ms);
 /* Stop the simulated PTT without releasing the physical contact latch. */
