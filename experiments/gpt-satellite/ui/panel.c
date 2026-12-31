@@ -414,6 +414,7 @@ void panel_init(PanelState*s,int voice){
     s->widgets[ROOM_BUREAU]=(1u<<W_HOUSE)|(1u<<W_BATTERY)|(1u<<W_ALERTS)|(1u<<W_TEMP);
 }
 void panel_cancel(PanelState*s){s->pressing=0;s->press_deadline_ms=0;}
+static void tap_clear(PanelState*s){s->tap_action=0;s->chat_send_armed=0;}
 void panel_connect(PanelState*s,int connected){if(connected&&!s->connected){s->has_snapshot=0;memset(s->room_has,0,sizeof s->room_has);}s->connected=!!connected;if(!connected){panel_cancel(s);s->chat_send_armed=0;
     if(s->chat_phase==CHAT_BUSY)s->chat_phase=s->chat_cancel?CHAT_STOPPED:CHAT_FAILED;
     s->chat_cancel=0;s->image_loading=0;}}
@@ -425,7 +426,7 @@ int panel_snapshot(PanelState*s,int solar,int house,int batt,int alerts){
     s->snapshot_ms=s->now_ms;s->has_snapshot=1;return 0;
 }
 void panel_tick(PanelState*s,uint64_t now){
-    if(now<s->now_ms){panel_cancel(s);return;}s->now_ms=now;
+    if(now<s->now_ms){tap_clear(s);panel_cancel(s);return;}s->now_ms=now;
     if(s->pressing&&now>=s->press_deadline_ms)panel_cancel(s);
 }
 static uint64_t delay_order(uint32_t value){return value?value:UINT64_MAX;}
@@ -455,86 +456,147 @@ static void screen_adjust(PanelState*s,int control,int plus){
     if(found)(void)panel_set_screen(s,s->room,result);
 }
 static int settings_page(PanelPage page){return page==PANEL_CUSTOMIZE||page==PANEL_SCREEN_SETTINGS;}
+typedef enum {
+    TAP_NONE, TAP_PET, TAP_CHAT, TAP_VISUAL_BACK, TAP_SEND, TAP_STOP,
+    TAP_KEYBOARD, TAP_DRAFT, TAP_VISUAL, TAP_SCROLL, TAP_KEY,
+    TAP_EDIT, TAP_ADD_WIDGET, TAP_SCREEN_BACK, TAP_ROOM, TAP_SCREEN_ADJUST,
+    TAP_ALWAYS, TAP_SAVE, TAP_SCREEN_SETTINGS, TAP_PET_TOGGLE, TAP_WIDGET, TAP_NAV
+} TapAction;
+typedef struct { TapAction action; int arg; PanelRect rect; } TapHit;
+static TapHit tap_hit(const PanelState*s,int w,int h,int x,int y){
+    /* Preserve hit priority. In particular a disabled send button consumes
+     * the hit; it must not fall through to a different control. */
+#define HIT(R,A,N) do { PanelRect r_=(R); if(inside(r_,x,y))return (TapHit){(A),(N),r_}; } while(0)
+    if(s->page!=PANEL_CHAT)HIT(panel_pet_rect(s,w,h),TAP_PET,0);
+    HIT(panel_chat_rect(w,h),TAP_CHAT,0);
+    if(s->page==PANEL_VISUAL)HIT(panel_visual_back_rect(w,h),TAP_VISUAL_BACK,0);
+    if(s->page==PANEL_CHAT){
+        HIT(panel_chat_send_rect(w,h,s->chat_keyboard),s->chat_phase==CHAT_BUSY?TAP_STOP:
+            s->connected&&s->chat_capable&&s->chat_draft_len?TAP_SEND:TAP_NONE,0);
+        HIT(panel_chat_keyboard_rect(w,h,s->chat_keyboard),TAP_KEYBOARD,0);
+        HIT((physical(w,h,(PanelRect){20,s->chat_keyboard?165:345,524,45})),TAP_DRAFT,0);
+        if(!s->chat_keyboard){
+            if(s->chat_visual)HIT(panel_visual_rect(w,h),TAP_VISUAL,0);
+            HIT((physical(w,h,(PanelRect){416,178,55,34})),TAP_SCROLL,1);
+            HIT((physical(w,h,(PanelRect){416,217,55,34})),TAP_SCROLL,-1);
+        }else for(int i=0;i<34;i++)HIT(panel_chat_key_rect(w,h,i),TAP_KEY,i);
+    }
+    if(s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)HIT(panel_edit_rect(w,h),TAP_EDIT,0);
+    if(s->page==PANEL_WELCOME){
+        unsigned n=count_bits(s->widgets[s->room]);
+        if(n>0&&n<4)HIT(slot_rect(w,h,(int)n),TAP_ADD_WIDGET,(int)n);
+    }
+    if(s->page==PANEL_SCREEN_SETTINGS){
+        HIT(panel_screen_back_rect(w,h),TAP_SCREEN_BACK,0);
+        for(int i=0;i<ROOM_COUNT;i++)HIT(panel_room_rect(w,h,i),TAP_ROOM,i);
+        for(int i=0;i<SCREEN_CONTROL_COUNT;i++)for(int plus=0;plus<=1;plus++)
+            HIT(panel_screen_adjust_rect(w,h,i,plus),TAP_SCREEN_ADJUST,2*i+plus);
+        HIT(panel_screen_always_rect(w,h),TAP_ALWAYS,0);
+        HIT(panel_screen_save_rect(w,h),TAP_SAVE,0);
+    }
+    if(s->page==PANEL_CUSTOMIZE){
+        HIT(panel_screen_settings_rect(w,h),TAP_SCREEN_SETTINGS,0);
+        HIT(panel_pet_toggle_rect(w,h),TAP_PET_TOGGLE,0);
+        for(int i=0;i<ROOM_COUNT;i++)HIT(panel_room_rect(w,h,i),TAP_ROOM,i);
+        for(int i=0;i<W_COUNT;i++)HIT(panel_widget_rect(w,h,i),TAP_WIDGET,i);
+    }
+    for(int i=0;i<5;i++)HIT(panel_nav_rect(w,h,i),TAP_NAV,i);
+#undef HIT
+    return (TapHit){TAP_NONE,0,{0,0,0,0}};
+}
+static int tap_same_context(const PanelState*s,int w,int h){
+    return s->tap_width==w&&s->tap_height==h&&s->tap_page==s->page&&s->tap_room==s->room&&
+        (s->page!=PANEL_CHAT||(s->tap_keyboard==s->chat_keyboard&&s->tap_layer==s->chat_layer));
+}
+static void tap_commit(PanelState*s,TapAction action,int arg,int w,int chat_armed){
+    switch(action){
+    case TAP_PET:{
+        PetPose p=pet_pose(s,w);
+        if(p.pose<0||s->page==PANEL_CHAT)return;
+        /* The target is captured at DOWN; greet at its current position so
+         * a sprite moving during a tap never jumps backwards. */
+        if(s->now_ms<s->pet_greet_until&&s->pet_greet_page==s->page)return;
+        pet_cancel_greet(s);
+        s->pet_greet_until=pet_deadline(s->now_ms,2000);
+        s->pet_pause_ms=pet_deadline(s->pet_pause_ms,(unsigned)(s->pet_greet_until-s->now_ms));
+        s->pet_greet_x=p.x;s->pet_greet_mirror=p.mirror;s->pet_greet_page=s->page;
+        break;
+    }
+    case TAP_CHAT:
+        if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);
+        s->page=PANEL_CHAT;break;
+    case TAP_VISUAL_BACK:s->page=PANEL_CHAT;break;
+    case TAP_SEND:if(chat_armed&&s->chat_phase!=CHAT_BUSY)(void)panel_chat_submit(s);break;
+    case TAP_STOP:if(chat_armed&&s->chat_phase==CHAT_BUSY)s->chat_cancel=1;break;
+    case TAP_KEYBOARD:s->chat_keyboard=!s->chat_keyboard;break;
+    case TAP_DRAFT:s->chat_keyboard=1;break;
+    case TAP_VISUAL:if(s->chat_visual)s->page=PANEL_VISUAL;break;
+    case TAP_SCROLL:
+        if(arg>0){if(s->chat_scroll<chat_scroll_limit(s->chat_answer))s->chat_scroll++;}
+        else if(s->chat_scroll)s->chat_scroll--;
+        break;
+    case TAP_KEY:
+        if(arg<30)(void)panel_chat_edit(s,chat_key(s->chat_layer,arg));
+        else if(arg==30)s->chat_layer=s->chat_layer==1?0:1;
+        else if(arg==31)s->chat_layer=s->chat_layer==2?0:2;
+        else if(arg==32)(void)panel_chat_edit(s," ");
+        else panel_chat_backspace(s);
+        break;
+    case TAP_EDIT:
+        if(s->page==PANEL_CUSTOMIZE)panel_request_prefs_save(s);
+        s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;break;
+    case TAP_ADD_WIDGET:
+        if(count_bits(s->widgets[s->room])==(unsigned)arg)s->page=PANEL_CUSTOMIZE;
+        break;
+    case TAP_SCREEN_BACK:s->page=PANEL_CUSTOMIZE;break;
+    case TAP_ROOM:(void)panel_set_room(s,arg);break;
+    case TAP_SCREEN_ADJUST:screen_adjust(s,arg/2,arg%2);break;
+    case TAP_ALWAYS:{
+        PanelPowerPrefs p=s->screen[s->room];p.dim_ms=p.off_ms=0;
+        (void)panel_set_screen(s,s->room,p);break;
+    }
+    case TAP_SAVE:panel_request_prefs_save(s);break;
+    case TAP_SCREEN_SETTINGS:s->page=PANEL_SCREEN_SETTINGS;break;
+    case TAP_PET_TOGGLE:(void)panel_set_pet(s,s->room,!pet_enabled(s));break;
+    case TAP_WIDGET:(void)panel_set_widgets(s,s->room,s->widgets[s->room]^(1u<<arg));break;
+    case TAP_NAV:
+        if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);
+        s->page=(PanelPage)arg;break;
+    case TAP_NONE:break;
+    }
+}
 void panel_pointer(PanelState*s,int w,int h,int x,int y,PanelPointerEvent event,uint64_t now_ms){
     /* Time must be the current monotonic time at dispatch. A stale/invalid
      * event is fail-closed and cannot masquerade as a physical release. */
-    if(now_ms<s->now_ms){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
+    if(now_ms<s->now_ms){s->pointer_down=1;tap_clear(s);panel_cancel(s);return;}
     panel_tick(s,now_ms);
     if(event==PANEL_UP){
-        int send=s->pointer_down&&s->chat_send_armed&&s->page==PANEL_CHAT;
-        s->pointer_down=0;s->chat_send_armed=0;panel_cancel(s);
-        if(send){if(s->chat_phase==CHAT_BUSY)s->chat_cancel=1;else (void)panel_chat_submit(s);}return;
+        TapAction action=s->pointer_down&&tap_same_context(s,w,h)?(TapAction)s->tap_action:TAP_NONE;
+        int arg=s->tap_arg,chat_armed=s->chat_send_armed;
+        s->pointer_down=0;tap_clear(s);panel_cancel(s);
+        tap_commit(s,action,arg,w,chat_armed);return;
     }
-    if(event==PANEL_CANCEL){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
-    int valid=valid_size(w,h)&&x>=0&&y>=0&&x<w&&y<h;
+    if(event==PANEL_CANCEL){s->pointer_down=1;tap_clear(s);panel_cancel(s);return;}
+    int valid=valid_size(w,h)&&x>=0&&y>=0&&x<w&&y<h&&(unsigned)s->room<ROOM_COUNT;
     if(event==PANEL_MOVE){
-        /* Even an orphan MOVE proves contact may exist. Never arm on MOVE. */
+        /* No rearming on MOVE, including re-entry after leaving a target. */
         s->pointer_down=1;
         if(!valid||!inside(panel_ptt_rect(w,h),x,y))panel_cancel(s);
-        if(!valid||!inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y))s->chat_send_armed=0;
+        if(!valid||!tap_same_context(s,w,h)||!inside(s->tap_rect,x,y))tap_clear(s);
         return;
     }
-    if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;s->chat_send_armed=0;panel_cancel(s);return;}
-    s->pointer_down=1; /* latch before checking coordinates, even outside screen */
+    if(event!=PANEL_DOWN||s->pointer_down){s->pointer_down=1;tap_clear(s);panel_cancel(s);return;}
+    s->pointer_down=1;tap_clear(s); /* latch even outside screen */
     if(!valid){panel_cancel(s);return;}
-    if(s->page!=PANEL_CHAT&&inside(panel_pet_rect(s,w,h),x,y)){
-        PetPose p=pet_pose(s,w);
-        /* A tap pauses the path instead of jumping to an elapsed position
-         * after waving. Repeated taps during that wave do not extend it. */
-        if(now_ms<s->pet_greet_until&&s->pet_greet_page==s->page)return;
-        pet_cancel_greet(s);
-        s->pet_greet_until=pet_deadline(now_ms,2000);
-        s->pet_pause_ms=pet_deadline(s->pet_pause_ms,(unsigned)(s->pet_greet_until-now_ms));
-        s->pet_greet_x=p.x;s->pet_greet_mirror=p.mirror;s->pet_greet_page=s->page;
+    TapHit hit=tap_hit(s,w,h,x,y);
+    if(hit.action!=TAP_NONE){
+        s->tap_action=hit.action;s->tap_arg=hit.arg;s->tap_rect=hit.rect;
+        s->tap_page=s->page;s->tap_room=s->room;s->tap_width=w;s->tap_height=h;
+        s->tap_keyboard=s->chat_keyboard;s->tap_layer=s->chat_layer;
+        s->chat_send_armed=hit.action==TAP_SEND||hit.action==TAP_STOP;
         return;
     }
-    if(inside(panel_chat_rect(w,h),x,y)){if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);s->page=PANEL_CHAT;panel_cancel(s);return;}
-    if(s->page==PANEL_VISUAL&&inside(panel_visual_back_rect(w,h),x,y)){s->page=PANEL_CHAT;return;}
-    if(s->page==PANEL_CHAT){
-        if(inside(panel_chat_send_rect(w,h,s->chat_keyboard),x,y)){s->chat_send_armed=s->chat_phase==CHAT_BUSY||(s->connected&&s->chat_capable&&s->chat_draft_len);return;}
-        if(inside(panel_chat_keyboard_rect(w,h,s->chat_keyboard),x,y)){s->chat_keyboard=!s->chat_keyboard;return;}
-        if(inside(physical(w,h,(PanelRect){20,s->chat_keyboard?165:345,524,45}),x,y)){s->chat_keyboard=1;return;}
-        if(!s->chat_keyboard){
-            if(s->chat_visual&&inside(panel_visual_rect(w,h),x,y)){s->page=PANEL_VISUAL;return;}
-            if(inside(physical(w,h,(PanelRect){416,178,55,34}),x,y)){if(s->chat_scroll<chat_scroll_limit(s->chat_answer))s->chat_scroll++;return;}
-            if(inside(physical(w,h,(PanelRect){416,217,55,34}),x,y)){if(s->chat_scroll)s->chat_scroll--;return;}
-        }else for(int i=0;i<34;i++)if(inside(panel_chat_key_rect(w,h,i),x,y)){
-            if(i<30)(void)panel_chat_edit(s,chat_key(s->chat_layer,i));
-            else if(i==30)s->chat_layer=s->chat_layer==1?0:1;
-            else if(i==31)s->chat_layer=s->chat_layer==2?0:2;
-            else if(i==32)(void)panel_chat_edit(s," ");
-            else panel_chat_backspace(s);
-            return;
-        }
-    }
-    if((s->page==PANEL_WELCOME||s->page==PANEL_CUSTOMIZE)&&inside(panel_edit_rect(w,h),x,y)){
-       if(s->page==PANEL_CUSTOMIZE)panel_request_prefs_save(s);
-       s->page=s->page==PANEL_WELCOME?PANEL_CUSTOMIZE:PANEL_WELCOME;return;
-    }
-    if(s->page==PANEL_WELCOME){
-       unsigned n=count_bits(s->widgets[s->room]);
-       if(n>0&&n<4&&inside(slot_rect(w,h,(int)n),x,y)){s->page=PANEL_CUSTOMIZE;return;}
-    }
-    if(s->page==PANEL_SCREEN_SETTINGS){
-       if(inside(panel_screen_back_rect(w,h),x,y)){s->page=PANEL_CUSTOMIZE;return;}
-       for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
-       for(int i=0;i<SCREEN_CONTROL_COUNT;i++)for(int plus=0;plus<=1;plus++)
-          if(inside(panel_screen_adjust_rect(w,h,i,plus),x,y)){screen_adjust(s,i,plus);return;}
-       if(inside(panel_screen_always_rect(w,h),x,y)){
-          PanelPowerPrefs p=s->screen[s->room];p.dim_ms=p.off_ms=0;
-          (void)panel_set_screen(s,s->room,p);return;
-       }
-       if(inside(panel_screen_save_rect(w,h),x,y)){panel_request_prefs_save(s);return;}
-    }
-    if(s->page==PANEL_CUSTOMIZE){
-       if(inside(panel_screen_settings_rect(w,h),x,y)){s->page=PANEL_SCREEN_SETTINGS;return;}
-       if(inside(panel_pet_toggle_rect(w,h),x,y)){(void)panel_set_pet(s,s->room,!pet_enabled(s));return;}
-       for(int i=0;i<ROOM_COUNT;i++)if(inside(panel_room_rect(w,h,i),x,y)){panel_set_room(s,i);return;}
-       for(int i=0;i<W_COUNT;i++)if(inside(panel_widget_rect(w,h,i),x,y)){
-          panel_set_widgets(s,s->room,s->widgets[s->room]^(1u<<i));return;
-       }
-    }
-    for(int i=0;i<5;i++)if(inside(panel_nav_rect(w,h,i),x,y)){if(settings_page(s->page)&&s->prefs_dirty)panel_request_prefs_save(s);s->page=(PanelPage)i;panel_cancel(s);return;}
+    /* PTT is deliberately the only action accepting immediate DOWN. */
     if(s->page==PANEL_VOICE && s->chat_phase!=CHAT_BUSY && s->connected && s->voice_capable && inside(panel_ptt_rect(w,h),x,y)&&now_ms<=UINT64_MAX-15000&&s->ptt_generation<UINT64_MAX){
        ++s->ptt_generation;s->pressing=1;s->press_deadline_ms=now_ms+15000;
     }
