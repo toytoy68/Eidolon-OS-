@@ -23,6 +23,16 @@
 #include <unistd.h>
 
 static unsigned checks; static const char *W;
+/* états affichés : module de GPT (PR #17, -DSAT_PREFS_GPT_API) ou repli Claude */
+#ifdef SAT_PREFS_GPT_API
+#define ST_REFUSED(code) ((code) == SP_E_VERSION ? PREFS_VERSION : (code) == SP_E_CORRUPT ? PREFS_CORRUPT : PREFS_UNSAFE)
+#define ST_DEAD PREFS_UNAVAILABLE
+#define ST_ERR_ANY(s) ((s) != PREFS_SAVED && (s) != PREFS_PENDING && (s) != PREFS_SAVING)
+#else
+#define ST_REFUSED(code) PREFS_ERROR
+#define ST_DEAD PREFS_ERROR
+#define ST_ERR_ANY(s) ((s) == PREFS_ERROR)
+#endif
 #define CHECK(x) do { ++checks; if (!(x)) { printf("ÉCHEC ligne %d : %s\n", __LINE__, #x); exit(1); } } while (0)
 static char dir[64], file[96];
 static void mkdirp(void) { snprintf(dir, sizeof dir, "/tmp/eppfd-XXXXXX"); CHECK(mkdtemp(dir)); CHECK(!chmod(dir, 0700));
@@ -41,7 +51,7 @@ static void pump(SatPrefs *p, PanelState *ui, int ms) {
 }
 static void start(SatPrefs *p, PanelState *ui, const char *worker_args) {
     (void)worker_args; panel_init(ui, 1);
-    CHECK(sat_prefs_start(p, ui, W, dir, 2000) == 0 || ui->prefs_status == PREFS_ERROR);
+    CHECK(sat_prefs_start(p, ui, W, dir, 2000) == 0 || ST_ERR_ANY(ui->prefs_status));
 }
 static void bump(PanelState *ui) { PanelPowerPrefs v = ui->screen[ui->room]; v.active_pct = v.active_pct >= 95 ? 50 : v.active_pct + 5;
     if (v.dim_pct > v.active_pct) v.dim_pct = v.active_pct;
@@ -51,7 +61,13 @@ static void save(SatPrefs *p, PanelState *ui) { panel_request_prefs_save(ui); ui
 static void t1_t2(void) {
     mkdirp(); SatPrefs p; PanelState ui; start(&p, &ui, NULL);
     CHECK(p.last_state == SP_INIT_ABSENT && access(file, F_OK) < 0);    /* aucune écriture au démarrage */
-    save(&p, &ui); CHECK(p.in_flight); pump(&p, &ui, 2000);
+    save(&p, &ui); CHECK(p.in_flight);
+#ifdef SAT_PREFS_GPT_API
+    CHECK(ui.prefs_status == PREFS_SAVING && ui.prefs_dirty);          /* « enregistrement… » tant que non acquitté */
+#else
+    CHECK(ui.prefs_status == PREFS_PENDING && ui.prefs_dirty);
+#endif
+    pump(&p, &ui, 2000);
     CHECK(!p.in_flight && ui.prefs_status == PREFS_SAVED && !ui.prefs_dirty && p.last_state == SP_OK_SAVED);
     ino_t i1 = ino(); CHECK(i1);
     save(&p, &ui); pump(&p, &ui, 2000); CHECK(p.last_state == SP_OK_UNCHANGED && ino() == i1);
@@ -140,7 +156,7 @@ static void t6(void) {
         else { int fd = open(file, O_WRONLY | O_CREAT | O_EXCL, 0600); CHECK(fd >= 0 && write(fd, a, 64) == 64); close(fd); if (k == 2) CHECK(!chmod(file, 0644)); }
         uint8_t ref[64]; int fd = open(file, O_RDONLY); ssize_t n = fd >= 0 ? read(fd, ref, 64) : -1; if (fd >= 0) close(fd);
         SatPrefs p; PanelState ui; panel_init(&ui, 1);
-        CHECK(sat_prefs_start(&p, &ui, W, dir, 2000) == -1 && p.last_state == want[k] && ui.prefs_status == PREFS_ERROR);
+        CHECK(sat_prefs_start(&p, &ui, W, dir, 2000) == -1 && p.last_state == want[k] && ui.prefs_status == ST_REFUSED(want[k]));
         save(&p, &ui); CHECK(!p.in_flight);                                   /* aucune tentative */
         uint8_t now[64]; fd = open(file, O_RDONLY); ssize_t m = fd >= 0 ? read(fd, now, 64) : -1; if (fd >= 0) close(fd);
         CHECK(m == n && (n < 0 || !memcmp(now, ref, (size_t)n)));
@@ -153,7 +169,7 @@ static void t9(void) {   /* dossier sur tmpfs (/dev/shm) : refusé, rien écrit 
     struct stat sb; if (stat("/dev/shm", &sb) || !S_ISDIR(sb.st_mode)) { puts("T9 : /dev/shm absent, ignoré"); return; }
     char d[64]; snprintf(d, sizeof d, "/dev/shm/eppfd-XXXXXX"); CHECK(mkdtemp(d)); CHECK(!chmod(d, 0700));
     SatPrefs p; PanelState ui; panel_init(&ui, 1);
-    CHECK(sat_prefs_start(&p, &ui, W, d, 2000) == -1 && p.last_state == SP_E_UNSAFE && ui.prefs_status == PREFS_ERROR);
+    CHECK(sat_prefs_start(&p, &ui, W, d, 2000) == -1 && p.last_state == SP_E_UNSAFE && ui.prefs_status == ST_REFUSED(SP_E_UNSAFE));
     sat_prefs_stop(&p);
     int fd = open(d, O_RDONLY | O_DIRECTORY); CHECK(fd >= 0); char buf[256]; (void)buf; close(fd);
     CHECK(!rmdir(d));                                                     /* rmdir réussit : dossier resté vide */
@@ -165,7 +181,7 @@ static void t8(void) {
     CHECK(kill(p.pid, SIGKILL) == 0); msleep(100);
     struct pollfd pf = {sat_prefs_fd(&p), POLLIN, 0}; CHECK(poll(&pf, 1, 1000) > 0);
     sat_prefs_step(&p, &ui, pf.revents);
-    CHECK(!p.alive && ui.prefs_status == PREFS_ERROR && sat_prefs_fd(&p) == -1);
+    CHECK(!p.alive && ui.prefs_status == ST_DEAD && sat_prefs_fd(&p) == -1);
     save(&p, &ui); CHECK(!p.in_flight);
     rmdirp();
     puts("T8 : travailleur tué → état d'erreur, aucune requête ensuite");

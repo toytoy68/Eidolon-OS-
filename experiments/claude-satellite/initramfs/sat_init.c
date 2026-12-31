@@ -25,7 +25,9 @@
 #include "sat_hal.h"
 #include "sat_hal_linux.h"
 #include "sat_hal_drm.h"
+#include <dirent.h>
 #include <errno.h>
+#include <sys/sysmacros.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
@@ -72,12 +74,73 @@ static int sysbl_mount(void) {
 }
 #include "sat_diag.h"
 
+/* Noyaux < 2.6.32 (Archos A70S, 2.6.29) : pas de devtmpfs. Repli : tmpfs (ou ramfs) sur
+ * /dev, puis nœuds CARACTÈRE seulement, recopiés de /sys/class/{graphics,input,mem,tty}/<nom>/dev.
+ * Jamais de nœud bloc (R10) : /sys/class/block et /sys/block ne sont pas lus. Noms acceptés :
+ * fbN, eventN, null, zero, urandom, random, console, tty0..tty9, ttySN, ttyGSN (N ≤ 2 chiffres).
+ * sysroot = racine de lecture de /sys, devroot = racine d'écriture (banc : dossiers temporaires).
+ * Retourne le nombre de nœuds créés, -1 si erreur d'argument. */
+static int dev_name_ok(const char *cls, const char *n) {
+    const char *d = NULL;
+    if (!strcmp(cls, "graphics") && !strncmp(n, "fb", 2)) d = n + 2;
+    else if (!strcmp(cls, "input") && !strncmp(n, "event", 5)) d = n + 5;
+    else if (!strcmp(cls, "mem")) return !strcmp(n, "null") || !strcmp(n, "zero") || !strcmp(n, "urandom") || !strcmp(n, "random");
+    else if (!strcmp(cls, "tty")) {
+        if (!strcmp(n, "console")) return 1;
+        if (!strncmp(n, "ttyGS", 5)) d = n + 5; else if (!strncmp(n, "ttyS", 4)) d = n + 4;
+        else if (!strncmp(n, "tty", 3)) { d = n + 3; if (strlen(d) != 1) return 0; }
+    }
+    if (!d) return 0;
+    size_t l = strlen(d);
+    if (l < 1 || l > 2 || (l == 2 && d[0] == '0')) return 0;
+    for (size_t i = 0; i < l; i++) if (d[i] < '0' || d[i] > '9') return 0;
+    return 1;
+}
+int dev_populate(const char *sysroot, const char *devroot) {
+    static const char *cls[] = {"graphics", "input", "mem", "tty"};
+    char p[256]; int made = 0;
+    snprintf(p, sizeof p, "%.180s/input", devroot); mkdir(p, 0755);
+    snprintf(p, sizeof p, "%.180s/graphics", devroot); mkdir(p, 0755);   /* nom Android, en plus de /dev/fbN */
+    for (unsigned c = 0; c < 4; c++) {
+        snprintf(p, sizeof p, "%.180s/class/%s", sysroot, cls[c]);
+        DIR *d = opendir(p); if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (strlen(e->d_name) > 16 || !dev_name_ok(cls[c], e->d_name)) continue;
+            char nm[17]; memcpy(nm, e->d_name, strlen(e->d_name) + 1);
+            char f[400], b[32] = {0}; unsigned ma, mi;
+            snprintf(f, sizeof f, "%.180s/class/%s/%s/dev", sysroot, cls[c], nm);
+            int fd = open(f, O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
+            ssize_t n = read(fd, b, sizeof b - 1); close(fd);
+            if (n <= 0 || sscanf(b, "%u:%u", &ma, &mi) != 2 || ma > 4095 || mi > 1048575) continue;
+            char t[400];
+            if (!strcmp(cls[c], "input")) snprintf(t, sizeof t, "%.180s/input/%s", devroot, nm);
+            else snprintf(t, sizeof t, "%.180s/%s", devroot, nm);
+            if (mknod(t, S_IFCHR | 0600, makedev(ma, mi)) == 0) made++;
+            if (!strcmp(cls[c], "graphics")) {
+                snprintf(t, sizeof t, "%.180s/graphics/%s", devroot, nm);
+                if (mknod(t, S_IFCHR | 0600, makedev(ma, mi)) == 0) made++;
+            }
+        }
+        closedir(d);
+    }
+    return made;
+}
+
 static void mount_virtual(void) {
     if (dry) { logf_("(essai) montages proc, sysfs, devtmpfs %s", "ignorés"); return; }
     mkdir("/proc", 0555); mkdir("/sys", 0555); mkdir("/dev", 0755);
     if (mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL)) logf_("proc : %s", strerror(errno));
     if (mount("sysfs", "/sys", "sysfs", MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, NULL)) logf_("sysfs : %s", strerror(errno));
-    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL)) logf_("devtmpfs : %s (CONFIG_DEVTMPFS requis)", strerror(errno));
+    if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL)) {
+        int e = errno;
+        /* 2.6.29 (A70S) : devtmpfs inconnu → tmpfs (ou ramfs) + nœuds caractère depuis /sys */
+        if (!mount("tmpfs", "/dev", "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=0755,size=64k") ||
+            !mount("ramfs", "/dev", "ramfs", MS_NOSUID | MS_NOEXEC, NULL)) {
+            char n[16]; snprintf(n, sizeof n, "%d", dev_populate("/sys", "/dev"));
+            logf_("devtmpfs absent (noyau < 2.6.32) : repli tmpfs, %s nœuds caractère depuis /sys", n);
+        } else { logf_("devtmpfs : %s", strerror(e)); logf_("repli tmpfs/ramfs impossible : %s", strerror(errno)); }
+    }
 }
 
 typedef struct { int rotation, swap, invx, invy, pmin, demo, fbpan, diag, drm, power; char touch[12]; char fb[8]; char bl[65]; } Opts;

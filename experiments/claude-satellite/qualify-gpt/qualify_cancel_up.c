@@ -117,6 +117,20 @@ int main(int argc, char **argv) {
         CHECK(t.downs == 1 && t.cancels == 0 && t.ups == 1 && t.submitted, m);
         printf("%s %s\n", fails ? "…" : "OK  ", m);
     }
+#ifdef CONFIRMED_TAPS
+    /* PR #17 (tapes validées au relâchement) : le premier doigt d'un geste à deux doigts,
+     * posé sur un bouton de navigation, ne doit plus changer de page ; témoin : un doigt seul oui */
+    for (int k = 0; k < 2; k++) {
+        char m[200]; PanelRect nr = panel_nav_rect(W, H, PANEL_MEDIA);
+        int nx = nr.x + nr.w / 2, ny = nr.y + nr.h / 2;
+        Result a = replay(seg[k][0], seg[k][1], -1, nx, ny, PANEL_VOICE);
+        snprintf(m, sizeof m, "segment %u ms, navigation « Médias » à deux doigts : page changée %d", seg[k][0], a.page_changed);
+        CHECK(!a.page_changed && a.cancels == 1, m); printf("%s %s\n", fails ? "…" : "OK  ", m);
+        Result t = replay(seg[k][0], seg[k][1], 0, nx, ny, PANEL_VOICE);
+        snprintf(m, sizeof m, "témoin segment %u ms sans 2e doigt, navigation « Médias » : page changée %d", seg[k][0], t.page_changed);
+        CHECK(t.page_changed && t.cancels == 0, m); printf("%s %s\n", fails ? "…" : "OK  ", m);
+    }
+#endif
     printf("RÉSUMÉ UP après CANCEL (trames réelles A70S) : %u vérifications, %u échec(s)\n", checks, fails);
     return fails ? 1 : 0;
 }

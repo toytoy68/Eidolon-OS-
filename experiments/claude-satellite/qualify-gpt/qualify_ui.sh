@@ -25,7 +25,7 @@ NP=$(sed -n 's/^typedef enum {\(.*\)} PanelPage;/\1/p' "$G/ui/panel.h" | tr ',' 
 [ "$NP" -ge 7 ] || { echo "énumération PanelPage introuvable"; exit 1; }
 PAGES=$(seq 0 $((NP-1)))
 PREFS=""; [ -f "$G/prefs/panel_prefs.c" ] && PREFS=1
-KHDR() { mkdir -p "$W/k-$1"; for d in linux asm asm-generic drm; do cp -r "/usr/$2/include/$d" "$W/k-$1/"; done; }
+KHDR() { mkdir -p "$W/k-$1"; for d in linux asm asm-generic drm sound; do cp -r "/usr/$2/include/$d" "$W/k-$1/"; done; }
 blde() { cc=$1; t=$2; inc=$3
   PW="$G/power/panel_power.c $G/power/panel_backlight.c $G/power/panel_backlight_linux.c"
   [ -f "$G/tests/test_power.c" ] && $cc $FL $inc "$G/tests/test_power.c" $PW "$G/ui/panel.c" -o "$W/tpw-$t"
@@ -33,9 +33,23 @@ blde() { cc=$1; t=$2; inc=$3
   if [ -n "$PREFS" ]; then
     $cc $FL $inc "$G/tests/test_prefs.c" "$G/prefs/panel_prefs.c" "$G/prefs/panel_prefs_linux.c" $PW "$G/ui/panel.c" -o "$W/tpf-$t"
     $cc $FL $inc -I"$G/ui" "$HERE/qualify_prefs.c" "$G/ui/panel.c" "$G/prefs/panel_prefs.c" "$G/prefs/panel_prefs_linux.c" "$G/power/panel_power.c" -o "$W/qpf-$t"
-  fi; return 0; }
+  fi
+  # PR #13 à #17 : audio (A1), PCM Linux, batterie locale, client du travailleur de préférences
+  # (constat 31/12 : panel_pcm_linux.c:119 « frames > BUFFER » = long signé contre unsigned sur
+  # ARM 32 bits → -Wsign-compare ; sans effet à l'exécution car frames < 0 est rejeté avant ;
+  # signalé à GPT, toléré ici seulement pour ce fichier, en attendant sa correction)
+  # musl 32 bits time64 : fstat → __fstat_time64 (voir wrap_time64.c) ; rien sur l'hôte
+  T64=""; [ "$t" != host ] && T64="$HERE/wrap_time64.c -Wl,--wrap=__fstat_time64"
+  SC=""; $cc $FL $inc -c "$G/audio/panel_pcm_linux.c" -o "$W/pcm-$t.o" 2>/dev/null || SC="-Wno-error=sign-compare"
+  [ -n "$SC" ] && echo "  [$t] panel_pcm_linux.c : -Wsign-compare (toléré, signalé à GPT)"
+  [ -f "$G/tests/test_audio.c" ] && $cc $FL $SC $inc "$G/tests/test_audio.c" "$G/audio/panel_audio.c" "$G/audio/panel_pcm_linux.c" "$G/net/sat_net.c" "$G/ui/panel.c" "$G/power/panel_power.c" -o "$W/tau-$t"
+  [ -f "$G/tests/test_pcm_linux.c" ] && $cc $FL $SC $inc "$G/tests/test_pcm_linux.c" "$G/audio/panel_pcm_linux.c" $T64 -Wl,--wrap=open,--wrap=fstat,--wrap=ioctl,--wrap=close -o "$W/tpcm-$t"
+  [ -f "$G/tests/test_battery.c" ] && $cc $FL $inc "$G/tests/test_battery.c" "$G/power/panel_battery.c" "$G/power/panel_battery_linux.c" "$G/ui/panel.c" $T64 -Wl,--wrap=open,--wrap=openat,--wrap=read,--wrap=close,--wrap=fstat,--wrap=fstatfs -o "$W/tbat-$t"
+  [ -f "$G/tests/test_prefs_worker.c" ] && $cc $FL $inc "$G/tests/test_prefs_worker.c" "$G/prefs/panel_prefs.c" "$G/ui/panel.c" -o "$W/tpwk-$t"
+  return 0; }
 bld gcc host
 blde gcc host "-isystem /usr/include/drm"
+for t in tau tpcm tbat tpwk; do [ -x "$W/$t-host" ] && echo "hôte : $t construit"; done
 echo "hôte : $("$W/sz-host")"
 fail=0
 for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,neon=off:tegra2"; do
@@ -48,7 +62,7 @@ for spec in "armv5te:arm926,vfp=off:armv5te" "armv7-d16:cortex-a9,vfp-d32=off,ne
     else $GATE --profile $prof "$W/$b-$n" >"$W/g" 2>&1 || { cat "$W/g"; fail=1; }; fi
   done
   echo "$n : $(qemu-arm -cpu "$cpu" "$W/sz-$n") ; isa_gate OK"
-  for t in tp tsn tpw tk tpf qpf; do
+  for t in tp tsn tpw tk tpf qpf tau tpcm tbat tpwk; do
     [ -x "$W/$t-host" ] || continue
     set +e; "$W/$t-host" >"$W/$t-h" 2>&1; h=$?; qemu-arm -cpu "$cpu" "$W/$t-$n" >"$W/$t-a" 2>&1; a=$?; set -e
     if [ $h = 0 ] && [ $a = 0 ] && cmp -s "$W/$t-h" "$W/$t-a"; then echo "  $t : code 0, sortie identique à l'hôte ($(tail -1 "$W/$t-a"))"
@@ -88,6 +102,7 @@ done
 FX="$HERE/../hal/fixtures/a70s-touch2-2026-12-31.txt"
 if [ -f "$FX" ]; then
   QCU="$HERE/qualify_cancel_up.c $G/ui/panel.c $HERE/../hal/sat_hal.c"
+  grep -q tap_rect "$G/ui/panel.h" && QCU="-DCONFIRMED_TAPS $QCU"   # PR #17 : navigation validée au relâchement
   gcc $FL -fsanitize=address,undefined -fno-sanitize-recover=all -I"$G/ui" -I"$HERE/../hal" $QCU -o "$W/qcu-host"
   "$W/qcu-host" "$FX" >"$W/qcu-h" || { cat "$W/qcu-h"; fail=1; }
   if [ -x "$S/armv7-d16-compat/bin/musl-cc" ]; then

@@ -104,8 +104,9 @@ fi
 PR="$UI/../prefs"; PD="$HERE/../prefsd"
 if [ -f "$PR/panel_prefs.c" ] && [ -n "$PW" ]; then
   SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+  API=""; ST_DEAD=3; if grep -q panel_prefs_worker_init "$PR/panel_prefs.h"; then API="-DSAT_PREFS_GPT_API"; ST_DEAD=11; fi   # PR #17 : PREFS_UNAVAILABLE
   cc $CF -I"$PR" $SAN "$PD/sat_prefsd.c" "$PR/panel_prefs.c" "$PR/panel_prefs_linux.c" "$UI/panel.c" -o "$OUT/sat-prefsd-host"
-  cc $CF -I"$PR" -I"$PD" -DSAT_LAB -DSAT_PREFS $SAN $SRC "$PD/sat_prefs_client.c" "$PR/panel_prefs.c" -o "$OUT/sat-demo-prefs-host"
+  cc $CF -I"$PR" -I"$PD" -DSAT_LAB -DSAT_PREFS $API $SAN $SRC "$PD/sat_prefs_client.c" "$PR/panel_prefs.c" -o "$OUT/sat-demo-prefs-host"
   for b in sat-demo-armv5te sat-demo-armv7-d16; do
     ! grep -aq -e "prefs-worker" -e "sat-prefs" "$OUT/$b" || { echo "ÉCHEC : client de préférences dans $b"; exit 1; }; done
   python3 "$HERE/make_events.py" --event-size 24 --scenario prefs "$OUT/evs24.bin" >/dev/null
@@ -127,7 +128,7 @@ if [ -f "$PR/panel_prefs.c" ] && [ -n "$PW" ]; then
   E=$(mktemp -d /tmp/sat-prefs-XXXXXX); chmod 700 "$E"
   "$OUT/sat-demo-prefs-host" --power --demo-data --sim-fb 800x480:16:0 --events "$OUT/evs24.bin" --out "$OUT/host-prefs3.ppm" \
     --prefs-worker /nonexistent/sat-prefsd --prefs-dir "$E" --clock "2026-12-20 20:42:17" 2>"$OUT/host-prefs3.log"
-  grep -q "statut 3, modifié 1" "$OUT/host-prefs3.log" && [ -z "$(ls -A "$E")" ] || { echo "ÉCHEC préférences : travailleur absent"; cat "$OUT/host-prefs3.log"; exit 1; }
+  grep -q "statut $ST_DEAD, modifié 1" "$OUT/host-prefs3.log" && [ -z "$(ls -A "$E")" ] || { echo "ÉCHEC préférences : travailleur absent"; cat "$OUT/host-prefs3.log"; exit 1; }
   rm -rf "$D" "$E"
   echo "OK   préférences (banc hôte) : réglage écran enregistré par sat-prefsd (64 o, 0600), rechargé à la vie suivante sans réécriture ; travailleur absent = interface utilisable, statut erreur, rien écrit ; absent des binaires ARM"
 fi
