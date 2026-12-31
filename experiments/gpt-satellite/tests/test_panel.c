@@ -71,10 +71,11 @@ static void check_input(int w,int h){
     panel_pointer(&s,w,h,x,y,PANEL_MOVE,400);
     panel_pointer(&s,w,h,x,y,PANEL_DOWN,410);assert(!s.pressing);
     panel_pointer(&s,w,h,x,y,PANEL_UP,420);
-    /* Navigating along the bar while held changes page only on initial DOWN. */
-    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,500);assert(s.page==PANEL_HOME);
-    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_MOVE,510);assert(s.page==PANEL_HOME);
-    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_UP,520);assert(s.page==PANEL_HOME);
+    /* Dragging across navigation cancels the candidate, even on release. */
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,500);assert(s.page==PANEL_VOICE);
+    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_MOVE,510);assert(s.page==PANEL_VOICE);
+    panel_pointer(&s,w,h,other.x+1,other.y+1,PANEL_UP,520);assert(s.page==PANEL_VOICE);
+    tap(&s,w,h,nav);assert(s.page==PANEL_HOME);
     tap(&s,w,h,panel_nav_rect(w,h,PANEL_VOICE));assert(s.page==PANEL_VOICE);
     /* 20 s without a render tick; timer is anchored to actual DOWN dispatch. */
     panel_pointer(&s,w,h,x,y,PANEL_DOWN,20520);assert(s.pressing&&s.press_deadline_ms==35520);
@@ -134,8 +135,10 @@ static void check_size(int w,int h){
     PanelRect widget=panel_widget_rect(w,h,W_ALERTS);
     panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_DOWN,s.now_ms);
     panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_DOWN,s.now_ms);
-    assert(s.widgets[ROOM_CHAMBRE]==(bed^(1u<<W_ALERTS)));
+    assert(s.widgets[ROOM_CHAMBRE]==bed);
     panel_pointer(&s,w,h,widget.x+1,widget.y+1,PANEL_UP,s.now_ms);
+    assert(s.widgets[ROOM_CHAMBRE]==bed);
+    tap(&s,w,h,widget);assert(s.widgets[ROOM_CHAMBRE]==(bed^(1u<<W_ALERTS)));
     assert(s.widgets[ROOM_SALON]==salon);
     assert(panel_set_widgets(&s,ROOM_CHAMBRE,255)==-1&&panel_set_widgets(&s,-1,0)==-1);
     assert(panel_set_widgets(&s,ROOM_CHAMBRE,1u<<W_COUNT)==-1);
@@ -370,4 +373,77 @@ static void check_archos_layout(void){
     panel_pointer(&s,W,H,0,0,PANEL_UP,s.now_ms);
     puts("A70S: 34 touch targets + 4000 mascot positions + compact edge taps OK");
 }
-int main(void){check_archos_layout();check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);check_pet(800,480);check_pet(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
+/* Real Archos timing: first finger alone, second arrives 33 ms later,
+ * then all-up 108 ms later. No local side effect for CANCEL and UP. */
+static void two_finger(PanelState*s,int w,int h,PanelRect r){
+    uint64_t t=s->now_ms;
+    panel_pointer(s,w,h,r.x+r.w/2,r.y+r.h/2,PANEL_DOWN,t);
+    panel_pointer(s,w,h,-1,-1,PANEL_CANCEL,t+33);
+    panel_pointer(s,w,h,-1,-1,PANEL_UP,t+141);
+}
+static void check_confirmed_taps(int w,int h){
+    PanelState s;panel_init(&s,1);panel_connect(&s,1);s.chat_capable=1;
+    PanelRect nav=panel_nav_rect(w,h,PANEL_STATUS);
+    two_finger(&s,w,h,nav);assert(s.page==PANEL_WELCOME);
+    two_finger(&s,w,h,panel_pet_rect(&s,w,h));assert(!s.pet_greet_until&&!s.pet_pause_ms);
+    two_finger(&s,w,h,panel_edit_rect(w,h));assert(s.page==PANEL_WELCOME);
+    two_finger(&s,w,h,panel_chat_rect(w,h));assert(s.page==PANEL_WELCOME);
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,s.now_ms);assert(s.page==PANEL_WELCOME);
+    panel_pointer(&s,w,h,0,0,PANEL_MOVE,s.now_ms);
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_MOVE,s.now_ms);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.page==PANEL_WELCOME);
+    tap(&s,w,h,nav);assert(s.page==PANEL_STATUS);
+    PanelRect pet=panel_pet_rect(&s,w,h);
+    panel_pointer(&s,w,h,pet.x+1,pet.y+1,PANEL_DOWN,s.now_ms);
+    assert(!s.pet_greet_until);panel_tick(&s,s.now_ms+400);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);
+    assert(s.pet_greet_until>s.now_ms&&s.page==PANEL_STATUS);
+    s.page=PANEL_WELCOME;tap(&s,w,h,panel_edit_rect(w,h));assert(s.page==PANEL_CUSTOMIZE);
+    two_finger(&s,w,h,panel_room_rect(w,h,ROOM_CUISINE));assert(s.room==ROOM_SALON);
+    unsigned mask=s.widgets[s.room],pet_rooms=s.pet_rooms;
+    two_finger(&s,w,h,panel_widget_rect(w,h,W_TEMP));assert(s.widgets[s.room]==mask);
+    two_finger(&s,w,h,panel_pet_toggle_rect(w,h));assert(s.pet_rooms==pet_rooms);
+    two_finger(&s,w,h,panel_screen_settings_rect(w,h));assert(s.page==PANEL_CUSTOMIZE);
+    tap(&s,w,h,panel_screen_settings_rect(w,h));
+    PanelPowerPrefs prefs=s.screen[s.room];s.prefs_status=PREFS_PENDING;s.prefs_dirty=1;
+    two_finger(&s,w,h,panel_screen_adjust_rect(w,h,SCREEN_ACTIVE_LEVEL,1));
+    two_finger(&s,w,h,panel_screen_always_rect(w,h));
+    two_finger(&s,w,h,panel_screen_save_rect(w,h));
+    assert(s.screen[s.room].active_pct==prefs.active_pct&&s.screen[s.room].dim_ms==prefs.dim_ms&&
+           s.screen[s.room].off_ms==prefs.off_ms&&!s.prefs_save_requested);
+    tap(&s,w,h,panel_screen_adjust_rect(w,h,SCREEN_ACTIVE_LEVEL,1));
+    assert(s.screen[s.room].active_pct==prefs.active_pct+5);
+    tap(&s,w,h,panel_screen_save_rect(w,h));assert(s.prefs_save_requested);
+    tap(&s,w,h,panel_chat_rect(w,h));assert(s.page==PANEL_CHAT);
+    two_finger(&s,w,h,panel_chat_keyboard_rect(w,h,0));assert(!s.chat_keyboard);
+    tap(&s,w,h,panel_chat_keyboard_rect(w,h,0));
+    two_finger(&s,w,h,panel_chat_key_rect(w,h,0));assert(!s.chat_draft_len);
+    tap(&s,w,h,panel_chat_key_rect(w,h,0));assert(!strcmp(s.chat_draft,"a"));
+    PanelRect send=panel_chat_send_rect(w,h,1);
+    two_finger(&s,w,h,send);assert(s.chat_phase==CHAT_IDLE&&s.chat_draft_len==1);
+    tap(&s,w,h,send);assert(s.chat_phase==CHAT_BUSY&&!s.chat_cancel);
+    /* A Stop press cannot become Send when the asynchronous answer finishes. */
+    send=panel_chat_send_rect(w,h,0);
+    panel_pointer(&s,w,h,send.x+1,send.y+1,PANEL_DOWN,s.now_ms);
+    panel_chat_finish(&s);assert(!panel_chat_edit(&s,"nouvelle question"));
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.chat_phase==CHAT_DONE&&s.chat_draft_len);
+    /* A stale release, changing dimensions, or changing layout disarms. */
+    s.page=PANEL_WELCOME;panel_tick(&s,s.now_ms+10);
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,s.now_ms);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms-1);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.page==PANEL_WELCOME);
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,s.now_ms);
+    panel_pointer(&s,w==800?1280:800,h==480?800:480,-1,-1,PANEL_UP,s.now_ms);
+    assert(s.page==PANEL_WELCOME);
+    panel_pointer(&s,w,h,nav.x+1,nav.y+1,PANEL_DOWN,s.now_ms);
+    s.page=PANEL_HOME;
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms);assert(s.page==PANEL_HOME);
+    /* PTT remains immediate and never rearms on the all-up after CANCEL. */
+    s.page=PANEL_VOICE;PanelRect ptt=panel_ptt_rect(w,h);
+    panel_pointer(&s,w,h,ptt.x+1,ptt.y+1,PANEL_DOWN,s.now_ms);assert(s.pressing);
+    uint64_t generation=s.ptt_generation;
+    panel_pointer(&s,w,h,-1,-1,PANEL_CANCEL,s.now_ms+8);assert(!s.pressing);
+    panel_pointer(&s,w,h,-1,-1,PANEL_UP,s.now_ms+108);
+    assert(!s.pressing&&s.ptt_generation==generation&&s.page==PANEL_VOICE);
+}
+int main(void){check_confirmed_taps(800,480);check_confirmed_taps(1280,800);check_archos_layout();check_clock();check_clock_resync();check_glyphs();check_size(800,480);check_size(1280,800);check_input(800,480);check_input(1280,800);check_chat(800,480);check_chat(1280,800);check_visual(800,480);check_visual(1280,800);check_pet(800,480);check_pet(1280,800);puts("panel: deux resolutions, UTF-8, profils, gestes, horloge, bornes et PTT OK");}
