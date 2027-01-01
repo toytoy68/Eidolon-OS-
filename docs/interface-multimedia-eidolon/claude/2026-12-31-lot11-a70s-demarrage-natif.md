@@ -91,7 +91,7 @@ cette session.
 - **Option B réalisée.** Les sources GPL officielles sont sur GitHub
   (`archos-sa/archos-gpl-gen8-kernel`), avec une carte A70S complète (1 478 lignes) et le
   `linux.config` d'Archos. Le `zImage` se construit et il est reproductible
-  (`kernel-a70s/`, `6b3e0702…eeb9`, 2 383 488 o). Voir son README.
+  (`kernel-a70s/`, `6b3e0702…eeb9`, 2 383 476 o). Voir son README.
 - **sat-init** attend désormais jusqu'à 10 s l'écran tactile USB, en recréant les nœuds
   si `/dev` est le repli. Initramfs compat : 169 880 o, `d52617ac…8ea3`, reproductible.
 - **Couple prêt pour le premier essai (non transmis, aucun flash) :** `zImage-a70s` et
