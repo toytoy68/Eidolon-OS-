@@ -38,3 +38,25 @@ fourni par Archos.
   mauvaise compilation est réduit par le garde-fou `__asmeq`, mais pas nul. Le premier
   essai passe donc par la SDE, en double démarrage : Android n'est pas touché.
 - Rien n'est flashé par ce script.
+
+## Variante diagnostic (`build.sh SOURCES SORTIE diag`, 01/01/2027)
+
+Au premier essai, le logo Archos est resté figé et aucun journal n'a pu être lu, puisque la
+seule console est `ttyS2`. Cette variante affiche tout **à l'écran** :
+
+- `console=tty0` ajouté à CMDLINE0 : c'est la dernière console, donc `/dev/console`, ce qui
+  rend visibles aussi les journaux de sat-init. S'y ajoutent `ignore_loglevel`,
+  `initcall_debug`, `printk.time=1` et `sat.fbpan` (pan après chaque image, lu par sat-init).
+- `FRAMEBUFFER_CONSOLE`, `LOGO` (pingouin) et `PRINTK_TIME` activés.
+- `PANIC_TIMEOUT=0` : une panique reste affichée, au lieu de redémarrer 5 s plus tard et de
+  ramener le logo Archos.
+
+Lecture du résultat :
+- logo Archos inchangé → le noyau n'a pas atteint l'affichage (chargeur, ou arrêt précoce de
+  la carte) ;
+- pingouin et texte → le noyau tourne, et la dernière ligne dit où il s'arrête ;
+- interface Eidolon → réussite.
+
+`qemu_decomp_check.py` (lancé par `build.sh` quand qemu-system-arm est présent) : dans QEMU
+« virt », le décompresseur produit exactement l'image gzip du zImage et saute dans le noyau.
+C'est vérifié sur les deux variantes ; cette étape est donc écartée comme cause.
