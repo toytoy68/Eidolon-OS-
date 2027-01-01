@@ -1,0 +1,367 @@
+diff --git a/arch/arm/boot/compressed/big-endian.S b/arch/arm/boot/compressed/big-endian.S
+index 25ab26f1..f22428e2 100644
+--- a/arch/arm/boot/compressed/big-endian.S
++++ b/arch/arm/boot/compressed/big-endian.S
+@@ -5,7 +5,7 @@
+  *  Author: Nicolas Pitre
+  */
+ 
+-	.section ".start", #alloc, #execinstr
++	.section ".start", "ax"
+ 
+ 	mrc	p15, 0, r0, c1, c0, 0	@ read control reg
+ 	orr	r0, r0, #(1 << 7)	@ enable big endian mode
+diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
+index a7cd6738..144a8e8b 100644
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -114,7 +114,7 @@
+ #endif
+ 		.endm
+ 
+-		.section ".start", #alloc, #execinstr
++		.section ".start", "ax"
+ /*
+  * sort out different calling conventions
+  */
+diff --git a/arch/arm/boot/compressed/piggy.gzip.S b/arch/arm/boot/compressed/piggy.gzip.S
+index a68adf91..7de824f7 100644
+--- a/arch/arm/boot/compressed/piggy.gzip.S
++++ b/arch/arm/boot/compressed/piggy.gzip.S
+@@ -1,4 +1,4 @@
+-	.section .piggydata,#alloc
++	.section .piggydata,"a"
+ 	.globl	input_data
+ input_data:
+ 	.incbin	"arch/arm/boot/compressed/piggy.gzip"
+diff --git a/arch/arm/boot/compressed/piggy.lzma.S b/arch/arm/boot/compressed/piggy.lzma.S
+index d7e69cff..e1eb3797 100644
+--- a/arch/arm/boot/compressed/piggy.lzma.S
++++ b/arch/arm/boot/compressed/piggy.lzma.S
+@@ -1,4 +1,4 @@
+-	.section .piggydata,#alloc
++	.section .piggydata,"a"
+ 	.globl	input_data
+ input_data:
+ 	.incbin	"arch/arm/boot/compressed/piggy.lzma"
+diff --git a/arch/arm/boot/compressed/piggy.lzo.S b/arch/arm/boot/compressed/piggy.lzo.S
+index a425ad95..4401d17e 100644
+--- a/arch/arm/boot/compressed/piggy.lzo.S
++++ b/arch/arm/boot/compressed/piggy.lzo.S
+@@ -1,4 +1,4 @@
+-	.section .piggydata,#alloc
++	.section .piggydata,"a"
+ 	.globl	input_data
+ input_data:
+ 	.incbin	"arch/arm/boot/compressed/piggy.lzo"
+diff --git a/arch/arm/boot/compressed/piggy.xzkern.S b/arch/arm/boot/compressed/piggy.xzkern.S
+index 5703f300..0436c2d4 100644
+--- a/arch/arm/boot/compressed/piggy.xzkern.S
++++ b/arch/arm/boot/compressed/piggy.xzkern.S
+@@ -1,4 +1,4 @@
+-	.section .piggydata,#alloc
++	.section .piggydata,"a"
+ 	.globl	input_data
+ input_data:
+ 	.incbin	"arch/arm/boot/compressed/piggy.xzkern"
+diff --git a/arch/arm/include/asm/ftrace.h b/arch/arm/include/asm/ftrace.h
+index f89515ad..2bb8cac2 100644
+--- a/arch/arm/include/asm/ftrace.h
++++ b/arch/arm/include/asm/ftrace.h
+@@ -45,7 +45,7 @@ void *return_address(unsigned int);
+ 
+ #else
+ 
+-extern inline void *return_address(unsigned int level)
++static inline void *return_address(unsigned int level)
+ {
+ 	return NULL;
+ }
+diff --git a/arch/arm/include/asm/uaccess.h b/arch/arm/include/asm/uaccess.h
+index 7e1f7602..52896db3 100644
+--- a/arch/arm/include/asm/uaccess.h
++++ b/arch/arm/include/asm/uaccess.h
+@@ -121,7 +121,8 @@ extern int __get_user_4(void *);
+ #define __get_user_check(x,p)							\
+ 	({								\
+ 		unsigned long __limit = current_thread_info()->addr_limit - 1; \
+-		register const typeof(*(p)) __user *__p asm("r0") = (p);\
++		const typeof(*(p)) __user *__tmp_p = (p);		\
++		register const typeof(*(p)) __user *__p asm("r0") = __tmp_p;\
+ 		register unsigned long __r2 asm("r2");			\
+ 		register unsigned long __l asm("r1") = __limit;		\
+ 		register int __e asm("r0");				\
+@@ -164,8 +165,10 @@ extern int __put_user_8(void *, unsigned long long);
+ #define __put_user_check(x,p)							\
+ 	({								\
+ 		unsigned long __limit = current_thread_info()->addr_limit - 1; \
+-		register const typeof(*(p)) __r2 asm("r2") = (x);	\
+-		register const typeof(*(p)) __user *__p asm("r0") = (p);\
++		const typeof(*(p)) __tmp_x = (x);			\
++		const typeof(*(p)) __user *__tmp_p = (p);		\
++		register typeof(*(p)) __r2 asm("r2") = __tmp_x;	\
++		register const typeof(*(p)) __user *__p asm("r0") = __tmp_p;\
+ 		register unsigned long __l asm("r1") = __limit;		\
+ 		register int __e asm("r0");				\
+ 		switch (sizeof(*(__p))) {				\
+diff --git a/arch/arm/kernel/return_address.c b/arch/arm/kernel/return_address.c
+index fafedd86..47dc1921 100644
+--- a/arch/arm/kernel/return_address.c
++++ b/arch/arm/kernel/return_address.c
+@@ -57,17 +57,6 @@ void *return_address(unsigned int level)
+ 		return NULL;
+ }
+ 
+-#else /* if defined(CONFIG_FRAME_POINTER) && !defined(CONFIG_ARM_UNWIND) */
+-
+-#if defined(CONFIG_ARM_UNWIND)
+-#warning "TODO: return_address should use unwind tables"
+-#endif
+-
+-void *return_address(unsigned int level)
+-{
+-	return NULL;
+-}
+-
+-#endif /* if defined(CONFIG_FRAME_POINTER) && !defined(CONFIG_ARM_UNWIND) / else */
+-
+ EXPORT_SYMBOL_GPL(return_address);
++
++#endif /* if defined(CONFIG_FRAME_POINTER) && !defined(CONFIG_ARM_UNWIND) */
+diff --git a/arch/arm/mm/proc-v7.S b/arch/arm/mm/proc-v7.S
+index 5fbccee5..86c914e4 100644
+--- a/arch/arm/mm/proc-v7.S
++++ b/arch/arm/mm/proc-v7.S
+@@ -384,7 +384,7 @@ __v7_setup_stack:
+ 	string	cpu_elf_name, "v7"
+ 	.align
+ 
+-	.section ".proc.info.init", #alloc, #execinstr
++	.section ".proc.info.init", "ax"
+ 
+ 	/*
+ 	 * Standard v7 proc info content
+diff --git a/drivers/gpu/sprd_iommu/Kconfig b/drivers/gpu/sprd_iommu/Kconfig
+index 52827cdf..8e82b480 100644
+--- a/drivers/gpu/sprd_iommu/Kconfig
++++ b/drivers/gpu/sprd_iommu/Kconfig
+@@ -1,4 +1,5 @@
+ config SPRD_IOMMU
++	select GENERIC_ALLOCATOR
+ 	bool "SPRD IOMMU Module"
+ 	help
+ 	  Chose this option to enable the SPRD IOMMU.
+diff --git a/drivers/input/touchscreen/zt7554_ts.c b/drivers/input/touchscreen/zt7554_ts.c
+index 8bf7dbea..69bf3be4 100644
+--- a/drivers/input/touchscreen/zt7554_ts.c
++++ b/drivers/input/touchscreen/zt7554_ts.c
+@@ -720,6 +720,10 @@ static bool ts_check_need_upgrade(struct zt7554_ts_info *info,
+ 
+ static bool ts_upgrade_firmware(struct zt7554_ts_info *info, const u8 *firmware_data, u32 size)
+ {
++	/* Eidolon : toute écriture de la flash du contrôleur est refusée (sysfs compris) */
++	dev_err(&info->client->dev, "eidolon: ecriture du micrologiciel tactile refusee\n");
++	return false;
++
+ 	struct i2c_client *client = info->client;
+ 	u32 flash_addr;
+ 	u8 *verify_data;
+@@ -1034,7 +1038,10 @@ retry_init:
+ 	zt7554_firmware_check(info);
+ #endif
+ 
+-	if (!forced && ts_check_need_upgrade(info, cap->fw_version,
++	/* Eidolon (mire SM-T560) : JAMAIS de mise à jour automatique du micrologiciel
++	 * du contrôleur tactile au démarrage — écriture persistante hors du périmètre
++	 * autorisé ; la version présente (celle du stock) est conservée telle quelle. */
++	if (0 && !forced && ts_check_need_upgrade(info, cap->fw_version,
+ 			cap->fw_minor_version, cap->reg_data_version, cap->hw_id)) {
+ 		dev_info(&client->dev, "%s: start upgrade firmware\n", __func__);
+ 
+diff --git a/drivers/mfd/Kconfig b/drivers/mfd/Kconfig
+index e6c545b1..fb9cbd58 100644
+--- a/drivers/mfd/Kconfig
++++ b/drivers/mfd/Kconfig
+@@ -26,6 +26,7 @@ config EXTCON_SAMSUNG
+ config EXTCON_SM5504
+ 	bool "SM5504 microUSB Switch"
+ 	depends on I2C && EXTCON_SAMSUNG
++	select REGMAP_I2C
+ 	help
+ 	  The SM5504 is a USB port accessory detector and switch.
+ 	  The SM5504 is fully controlled using I2C and enables USB data,
+diff --git a/drivers/misc/sprd_otp/core.c b/drivers/misc/sprd_otp/core.c
+index 0c889f76..4ee3b220 100644
+--- a/drivers/misc/sprd_otp/core.c
++++ b/drivers/misc/sprd_otp/core.c
+@@ -85,6 +85,10 @@ static ssize_t sprd_otp_write(struct file *file, const char __user * buf,
+ {
+ 	ssize_t ret;
+ 	int pos = (int)*f_pos;
++	/* Eidolon (mire SM-T560) : programmation eFuse/OTP IRRÉVERSIBLE — toujours refusée.
++	 * La lecture (étalonnages ADC/jauge) reste disponible pour les pilotes. */
++	if (1)
++		return -EPERM;
+ 	int minor = iminor(file_inode(file));
+ 	struct sprd_otp_device *otp = __sprd_otp_find(minor);
+ 	pr_debug("otp write to %d %u %d\n", (int)*f_pos, count,
+diff --git a/drivers/video/sprdfb/sprdfb_main.c b/drivers/video/sprdfb/sprdfb_main.c
+index 9d572f0d..6075eeb4 100644
+--- a/drivers/video/sprdfb/sprdfb_main.c
++++ b/drivers/video/sprdfb/sprdfb_main.c
+@@ -65,6 +65,7 @@ enum{
+ 
+ extern bool sprdfb_panel_get(struct sprdfb_device *dev);
+ extern int sprdfb_panel_probe(struct sprdfb_device *dev);
++extern bool sprdfb_readid_found_real;
+ extern void sprdfb_panel_remove(struct sprdfb_device *dev);
+ 
+ extern struct display_ctrl sprdfb_dispc_ctrl;
+@@ -689,6 +690,13 @@ static int sprdfb_probe(struct platform_device *pdev)
+ 			ret = -EIO;
+ 			goto cleanup;
+ 		}
++		/* Eidolon (SM-T560) : sans « lcd_id » du chargeur, le panneau trouvé par
++		 * lecture d'identifiant restait marqué factice : tout pan était ignoré et
++		 * le logo du chargeur restait affiché. Panneau réel → affichage actif. */
++		if (sprdfb_readid_found_real) {
++			printk(KERN_INFO "[LCD] eidolon: panneau detecte par identifiant, affichage actif\n");
++			lcd_is_dummy = 0;
++		}
+ 	}
+ 
+ 	ret = setup_fb_mem(dev, pdev);
+diff --git a/drivers/video/sprdfb/sprdfb_panel.c b/drivers/video/sprdfb/sprdfb_panel.c
+index 88b1b986..30f0a6f9 100644
+--- a/drivers/video/sprdfb/sprdfb_panel.c
++++ b/drivers/video/sprdfb/sprdfb_panel.c
+@@ -371,6 +371,10 @@ static struct panel_spec *adapt_panel_from_uboot(uint16_t dev_id)
+ 	return NULL;
+ }
+ 
++/* Eidolon (SM-T560) : vrai si la détection par lecture d'identifiant a trouvé un
++ * panneau RÉEL (pas le panneau factice) ; lu par sprdfb_main.c. */
++bool sprdfb_readid_found_real;
++
+ static struct panel_spec *adapt_panel_from_readid(struct sprdfb_device *dev)
+ {
+ 	struct panel_cfg *cfg;
+@@ -400,6 +404,7 @@ static struct panel_spec *adapt_panel_from_readid(struct sprdfb_device *dev)
+ 		if (id == cfg->lcd_id) {
+ 			pr_info("[LCD] %s, panel found (id:0x%x)\n",
+ 					__func__, cfg->lcd_id);
++			sprdfb_readid_found_real = true;
+ 			dev->panel->ops->panel_init(dev->panel);
+ 			panel_ready(dev);
+ 			if (dev->panel->ops->panel_set_start)
+diff --git a/include/linux/compiler-gcc9.h b/include/linux/compiler-gcc9.h
+new file mode 100644
+index 00000000..ded42996
+--- /dev/null
++++ b/include/linux/compiler-gcc9.h
+@@ -0,0 +1,92 @@
++#ifndef __LINUX_COMPILER_H
++#error "Please don't include <linux/compiler-gcc4.h> directly, include <linux/compiler.h> instead."
++#endif
++
++/* GCC 4.1.[01] miscompiles __weak */
++#ifdef __KERNEL__
++# if GCC_VERSION >= 40100 &&  GCC_VERSION <= 40101
++#  error Your version of gcc miscompiles the __weak directive
++# endif
++#endif
++
++#define __used			__attribute__((__used__))
++#define __must_check 		__attribute__((warn_unused_result))
++#define __compiler_offsetof(a,b) __builtin_offsetof(a,b)
++
++#if GCC_VERSION >= 40100 && GCC_VERSION < 40600
++# define __compiletime_object_size(obj) __builtin_object_size(obj, 0)
++#endif
++
++#if GCC_VERSION >= 40300
++/* Mark functions as cold. gcc will assume any path leading to a call
++   to them will be unlikely.  This means a lot of manual unlikely()s
++   are unnecessary now for any paths leading to the usual suspects
++   like BUG(), printk(), panic() etc. [but let's keep them for now for
++   older compilers]
++
++   Early snapshots of gcc 4.3 don't support this and we can't detect this
++   in the preprocessor, but we can live with this because they're unreleased.
++   Maketime probing would be overkill here.
++
++   gcc also has a __attribute__((__hot__)) to move hot functions into
++   a special section, but I don't see any sense in this right now in
++   the kernel context */
++#define __cold			__attribute__((__cold__))
++
++#define __UNIQUE_ID(prefix) __PASTE(__PASTE(__UNIQUE_ID_, prefix), __COUNTER__)
++
++#ifndef __CHECKER__
++# define __compiletime_warning(message) __attribute__((warning(message)))
++# define __compiletime_error(message) __attribute__((error(message)))
++#endif /* __CHECKER__ */
++#endif /* GCC_VERSION >= 40300 */
++
++#if GCC_VERSION >= 40500
++/*
++ * Mark a position in code as unreachable.  This can be used to
++ * suppress control flow warnings after asm blocks that transfer
++ * control elsewhere.
++ *
++ * Early snapshots of gcc 4.5 don't support this and we can't detect
++ * this in the preprocessor, but we can live with this because they're
++ * unreleased.  Really, we need to have autoconf for the kernel.
++ */
++#define unreachable() __builtin_unreachable()
++
++/* Mark a function definition as prohibited from being cloned. */
++#define __noclone	__attribute__((__noclone__))
++
++#endif /* GCC_VERSION >= 40500 */
++
++#if GCC_VERSION >= 40600
++/*
++ * Tell the optimizer that something else uses this function or variable.
++ */
++#define __visible __attribute__((externally_visible))
++#endif
++
++/*
++ * GCC 'asm goto' miscompiles certain code sequences:
++ *
++ *   http://gcc.gnu.org/bugzilla/show_bug.cgi?id=58670
++ *
++ * Work it around via a compiler barrier quirk suggested by Jakub Jelinek.
++ * Fixed in GCC 4.8.2 and later versions.
++ *
++ * (asm goto is automatically volatile - the naming reflects this.)
++ */
++#if GCC_VERSION <= 40801
++# define asm_volatile_goto(x...)	do { asm goto(x); asm (""); } while (0)
++#else
++# define asm_volatile_goto(x...)	do { asm goto(x); } while (0)
++#endif
++
++#ifdef CONFIG_ARCH_USE_BUILTIN_BSWAP
++#if GCC_VERSION >= 40400
++#define __HAVE_BUILTIN_BSWAP32__
++#define __HAVE_BUILTIN_BSWAP64__
++#endif
++#if GCC_VERSION >= 40800 || (defined(__powerpc__) && GCC_VERSION >= 40600)
++#define __HAVE_BUILTIN_BSWAP16__
++#endif
++#endif /* CONFIG_ARCH_USE_BUILTIN_BSWAP */
+diff --git a/scripts/dtc/dtc-lexer.lex.c_shipped b/scripts/dtc/dtc-lexer.lex.c_shipped
+index 2d30f417..d0eb405c 100644
+--- a/scripts/dtc/dtc-lexer.lex.c_shipped
++++ b/scripts/dtc/dtc-lexer.lex.c_shipped
+@@ -637,7 +637,7 @@ char *yytext;
+ #include "srcpos.h"
+ #include "dtc-parser.tab.h"
+ 
+-YYLTYPE yylloc;
++extern YYLTYPE yylloc;
+ 
+ /* CAUTION: this will stop working if we ever use yyless() or yyunput() */
+ #define	YY_USER_ACTION \

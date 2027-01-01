@@ -1,0 +1,48 @@
+diff -ru mA/arch/arm/pthread_arch.h mB/arch/arm/pthread_arch.h
+--- mA/arch/arm/pthread_arch.h	2023-05-02 05:39:41.000000000 +0200
++++ mB/arch/arm/pthread_arch.h	2026-12-30 22:30:26.697255214 +0100
+@@ -1,5 +1,8 @@
+-#if ((__ARM_ARCH_6K__ || __ARM_ARCH_6KZ__ || __ARM_ARCH_6ZK__) && !__thumb__) \
+- || __ARM_ARCH_7A__ || __ARM_ARCH_7R__ || __ARM_ARCH >= 7
++/* Eidolon (profil armv7-d16-compat) : sur ARMv7 aussi, le pointeur de thread est
++ * lu par __a_gettp_ptr, choisi à l'exécution par __set_thread_area (registre
++ * TPIDRURO s'il est vraiment entretenu, sinon kuser get_tls) : certains noyaux
++ * 2.6.2x (Archos A70S, 2.6.29-omap1) n'entretiennent pas TPIDRURO. */
++#if 0
+ 
+ static inline uintptr_t __get_tp()
+ {
+diff -ru mA/src/thread/arm/__set_thread_area.c mB/src/thread/arm/__set_thread_area.c
+--- mA/src/thread/arm/__set_thread_area.c	2023-05-02 05:39:41.000000000 +0200
++++ mB/src/thread/arm/__set_thread_area.c	2026-12-30 22:30:26.697388782 +0100
+@@ -24,6 +24,25 @@
+ 
+ extern hidden uintptr_t __a_barrier_ptr, __a_cas_ptr, __a_gettp_ptr;
+ 
++#if __ARM_ARCH_7A__ || __ARM_ARCH_7R__ || __ARM_ARCH >= 7
++/* Eidolon (profil armv7-d16-compat) : set_tls, puis relecture de TPIDRURO ; si le
++ * noyau n'annonce pas HWCAP_TLS ou si la relecture diffère, on passe par le kuser
++ * get_tls (0xffff0fe0, présent dès la version 1 des kuser helpers). Les atomiques
++ * restent ldrex/strex/dmb en ligne (ARMv7), indépendantes de ce choix. */
++int __set_thread_area(void *p)
++{
++	int r = __syscall(0xf0005, p);
++	if (r) return r;
++	uintptr_t tp;
++	__asm__ __volatile__ ( "mrc p15,0,%0,c13,c0,3" : "=r"(tp) );
++	if (!(__hwcap & HWCAP_TLS) || tp != (uintptr_t)p) {
++		if (*(volatile int *)0xffff0ffc < 1) a_crash();
++		__a_gettp_ptr = __a_gettp_kuser;
++		if (((uintptr_t (*)(void))__a_gettp_kuser)() != (uintptr_t)p) a_crash();
++	}
++	return 0;
++}
++#else
+ int __set_thread_area(void *p)
+ {
+ #if !__ARM_ARCH_7A__ && !__ARM_ARCH_7R__ && __ARM_ARCH < 7
+@@ -50,3 +69,4 @@
+ #endif
+ 	return __syscall(0xf0005, p);
+ }
++#endif
