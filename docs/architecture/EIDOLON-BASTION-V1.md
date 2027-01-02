@@ -146,14 +146,14 @@ Les six noms ci-dessous sont **des identifiants de contrat à figer**, non des o
 
 | Outil | Entrée typée | Permission |
 | --- | --- | --- |
-| `infra.inventory` | `target: all|x399|truenas|wall_e|pi4` | `system.read` |
-| `infra.power.telemetry` | `source: all|ups|shelly; device_id?: str` | `system.read` |
+| `infra.inventory` | `target: all, x399, truenas, wall_e, pi4` | `system.read` |
+| `infra.power.telemetry` | `source: all, ups, shelly; device_id?: str` | `system.read` |
 | `infra.logs.read` | `target; service: exact allowlist; lines: 1..200` | `system.read` |
-| `infra.node.power` | `target; action: wake|shutdown|sleep` | `system.power.wake` pour wake, `system.power.shutdown` pour shutdown/sleep (ou permission dédiée ultérieure) |
-| `infra.service.control` | `target; service: exact allowlist; action: status|start|stop|restart` | `system.read` pour status, `system.service.restart` pour restart ; start/stop désactivés v1 sauf permission dédiée explicitement définie |
-| `infra.deploy.sync` | `component: eidolon_core|eidolon_memory; ref; commit_sha; artifact_sha256` | `system.deploy` + approbation |
+| `infra.node.power` | `target; action: wake, shutdown, sleep` | `system.power.wake` pour wake, `system.power.shutdown` pour shutdown/sleep (ou permission dédiée ultérieure) |
+| `infra.service.control` | `target; service: exact allowlist; action: status, start, stop, restart` | `system.read` pour status, `system.service.restart` pour restart ; start/stop désactivés v1 sauf permission dédiée explicitement définie |
+| `infra.deploy.sync` | `component: eidolon_core, eidolon_memory; ref; commit_sha; artifact_sha256` | `system.deploy` + approbation |
 
-Réponses normalisées : `schema_version`, `request_id`, `target`, `status`, `observed_at`, `data` ou `error` (code stable, message non sensible). Les opérations longues retournent un `job_id` et disposent d'un suivi authentifié. Inventaire : `OFF|STARTING|READY|ERROR|UNKNOWN` ; l'indisponibilité réseau ne suffit pas à affirmer `OFF`.
+Réponses normalisées : `schema_version`, `request_id`, `target`, `status`, `observed_at`, `data` ou `error` (code stable, message non sensible). Les opérations longues retournent un `job_id` et disposent d'un suivi authentifié. Inventaire : `OFF, STARTING, READY, ERROR, UNKNOWN` ; l'indisponibilité réseau ne suffit pas à affirmer `OFF`.
 
 Les lectures de journaux appliquent une allowlist exacte, une limite de volume et une politique de masquage des secrets ; ne pas supposer que le simple filtrage de variables d'environnement suffit.
 
